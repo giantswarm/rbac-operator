@@ -17,6 +17,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -27,7 +28,6 @@ import (
 	"github.com/giantswarm/rbac-operator/pkg/project"
 	"github.com/giantswarm/rbac-operator/service/collector"
 	"github.com/giantswarm/rbac-operator/service/controller/clusternamespace"
-	"github.com/giantswarm/rbac-operator/service/controller/defaultnamespace"
 	"github.com/giantswarm/rbac-operator/service/internal/accessgroup"
 )
 
@@ -43,14 +43,16 @@ type Service struct {
 	Version *version.Service
 
 	bootOnce                   sync.Once
-	clusterController          *defaultnamespace.DefaultNamespace
 	clusterNamespaceController *clusternamespace.ClusterNamespace
 	operatorCollector          *collector.Set
 
 	writeAllCustomerSubjects []rbacv1.Subject
 	readAllCustomerSubjects  []rbacv1.Subject
+	gsAdminSubjects          []rbacv1.Subject
+	provider                 string
 
 	kubebuilderManager ctrl.Manager
+	discoveryClient    discovery.DiscoveryInterface
 
 	crossplaneBindTriggeringClusterRole string
 	customerAdminSubjects               []rbacv1.Subject
@@ -148,18 +150,9 @@ func New(config Config) (*Service, error) {
 	provider := config.Viper.GetString(config.Flag.Service.Provider)
 	config.Logger.Log("level", "info", "message", "starting with provider setting", "provider", provider)
 
-	var clusterController *defaultnamespace.DefaultNamespace
+	var discoveryClient discovery.DiscoveryInterface
 	{
-		c := defaultnamespace.DefaultNamespaceConfig{
-			K8sClient:            k8sClient,
-			Logger:               config.Logger,
-			CustomerAdminGroups:  accessGroups.WriteAllCustomerGroups,
-			CustomerReaderGroups: accessGroups.ReadAllCustomerGroups,
-			GSAdminGroups:        accessGroups.WriteAllGiantswarmGroups,
-			Provider:             provider,
-		}
-
-		clusterController, err = defaultnamespace.NewDefaultNamespace(c)
+		discoveryClient, err = discovery.NewDiscoveryClientForConfig(restConfig)
 		if err != nil {
 			return nil, microerror.Mask(err)
 		}
@@ -244,14 +237,16 @@ func New(config Config) (*Service, error) {
 		Version: versionService,
 
 		bootOnce:                   sync.Once{},
-		clusterController:          clusterController,
 		clusterNamespaceController: clusterNamespaceController,
 		operatorCollector:          operatorCollector,
 
 		writeAllCustomerSubjects: accessgroup.GroupsToSubjects(accessGroups.WriteAllCustomerGroups),
 		readAllCustomerSubjects:  accessgroup.GroupsToSubjects(accessGroups.ReadAllCustomerGroups),
+		gsAdminSubjects:          accessgroup.GroupsToSubjects(accessGroups.WriteAllGiantswarmGroups),
+		provider:                 provider,
 
 		kubebuilderManager:                  kubebuilderManager,
+		discoveryClient:                     discoveryClient,
 		crossplaneBindTriggeringClusterRole: crossplaneBindTriggeringClusterRole,
 		customerAdminSubjects:               customerAdminSubjects,
 	}
@@ -289,8 +284,15 @@ func (s *Service) Boot(ctx context.Context) {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
-		err := s.clusterController.EnsureResourcesCreated(ctx)
-		if err != nil {
+		if err := (&controller.DefaultNamespaceReconciler{
+			Client:                 s.kubebuilderManager.GetClient(),
+			Scheme:                 s.kubebuilderManager.GetScheme(),
+			DiscoveryClient:        s.discoveryClient,
+			CustomerAdminSubjects:  s.writeAllCustomerSubjects,
+			CustomerReaderSubjects: s.readAllCustomerSubjects,
+			GSAdminSubjects:        s.gsAdminSubjects,
+			Provider:               s.provider,
+		}).SetupWithManager(s.kubebuilderManager); err != nil {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
@@ -300,8 +302,6 @@ func (s *Service) Boot(ctx context.Context) {
 				panic(microerror.JSON(microerror.Mask(err)))
 			}
 		}()
-
-		go s.clusterController.Controller.Boot(ctx)
 
 		go s.clusterNamespaceController.Boot(ctx)
 
