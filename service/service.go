@@ -13,8 +13,10 @@ import (
 	"github.com/giantswarm/micrologger"
 	security "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"github.com/spf13/viper"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -26,7 +28,6 @@ import (
 	"github.com/giantswarm/rbac-operator/service/collector"
 	"github.com/giantswarm/rbac-operator/service/controller/clusternamespace"
 	"github.com/giantswarm/rbac-operator/service/controller/crossplane"
-	"github.com/giantswarm/rbac-operator/service/controller/defaultnamespace"
 	"github.com/giantswarm/rbac-operator/service/controller/rbac"
 	"github.com/giantswarm/rbac-operator/service/internal/accessgroup"
 )
@@ -43,13 +44,17 @@ type Service struct {
 	Version *version.Service
 
 	bootOnce                   sync.Once
-	clusterController          *defaultnamespace.DefaultNamespace
 	rbacController             *rbac.RBAC
 	clusterNamespaceController *clusternamespace.ClusterNamespace
 	crossplaneController       *crossplane.Crossplane
 	operatorCollector          *collector.Set
 
-	kubebuilderManager ctrl.Manager
+	kubebuilderManager     ctrl.Manager
+	discoveryClient        discovery.DiscoveryInterface
+	customerAdminSubjects  []rbacv1.Subject
+	customerReaderSubjects []rbacv1.Subject
+	gsAdminSubjects        []rbacv1.Subject
+	provider               string
 }
 
 // New creates a new configured service object.
@@ -137,18 +142,9 @@ func New(config Config) (*Service, error) {
 	provider := config.Viper.GetString(config.Flag.Service.Provider)
 	config.Logger.Log("level", "info", "message", "starting with provider setting", "provider", provider)
 
-	var clusterController *defaultnamespace.DefaultNamespace
+	var discoveryClient discovery.DiscoveryInterface
 	{
-		c := defaultnamespace.DefaultNamespaceConfig{
-			K8sClient:            k8sClient,
-			Logger:               config.Logger,
-			CustomerAdminGroups:  accessGroups.WriteAllCustomerGroups,
-			CustomerReaderGroups: accessGroups.ReadAllCustomerGroups,
-			GSAdminGroups:        accessGroups.WriteAllGiantswarmGroups,
-			Provider:             provider,
-		}
-
-		clusterController, err = defaultnamespace.NewDefaultNamespace(c)
+		discoveryClient, err = discovery.NewDiscoveryClientForConfig(restConfig)
 		if err != nil {
 			return nil, microerror.Mask(err)
 		}
@@ -256,13 +252,17 @@ func New(config Config) (*Service, error) {
 		Version: versionService,
 
 		bootOnce:                   sync.Once{},
-		clusterController:          clusterController,
 		rbacController:             rbacController,
 		clusterNamespaceController: clusterNamespaceController,
 		operatorCollector:          operatorCollector,
 		crossplaneController:       crossplaneController,
 
-		kubebuilderManager: kubebuilderManager,
+		kubebuilderManager:     kubebuilderManager,
+		discoveryClient:        discoveryClient,
+		customerAdminSubjects:  accessgroup.GroupsToSubjects(accessGroups.WriteAllCustomerGroups),
+		customerReaderSubjects: accessgroup.GroupsToSubjects(accessGroups.ReadAllCustomerGroups),
+		gsAdminSubjects:        accessgroup.GroupsToSubjects(accessGroups.WriteAllGiantswarmGroups),
+		provider:               provider,
 	}
 
 	return s, nil
@@ -280,8 +280,15 @@ func (s *Service) Boot(ctx context.Context) {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
-		err := s.clusterController.EnsureResourcesCreated(ctx)
-		if err != nil {
+		if err := (&controller.DefaultNamespaceReconciler{
+			Client:                 s.kubebuilderManager.GetClient(),
+			Scheme:                 s.kubebuilderManager.GetScheme(),
+			DiscoveryClient:        s.discoveryClient,
+			CustomerAdminSubjects:  s.customerAdminSubjects,
+			CustomerReaderSubjects: s.customerReaderSubjects,
+			GSAdminSubjects:        s.gsAdminSubjects,
+			Provider:               s.provider,
+		}).SetupWithManager(s.kubebuilderManager); err != nil {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
@@ -291,8 +298,6 @@ func (s *Service) Boot(ctx context.Context) {
 				panic(microerror.JSON(microerror.Mask(err)))
 			}
 		}()
-
-		go s.clusterController.Controller.Boot(ctx)
 
 		go s.rbacController.Boot(ctx)
 
