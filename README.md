@@ -21,7 +21,7 @@ The rbac-operator handles several key aspects of RBAC management:
 
 The rbac-operator consists of multiple controllers, each responsible for managing different aspects of RBAC resources:
 
-1. **DefaultNamespace Controller** - Manages roles and role bindings in the default namespace
+1. **DefaultRBAC Controller** - Manages the RBAC the operator always provides, independent of organizations: the global ClusterRoles such as `read-all`, the automation ServiceAccount, the access group bindings and the Flux RoleBindingTemplates
 2. **ClusterNamespace Controller** - Handles RBAC resources for cluster namespaces
 3. **RBAC Controller** - Creates and maintains organization-specific RBAC resources
 4. **Crossplane Controller** - Manages permissions for Crossplane resources
