@@ -29,7 +29,6 @@ import (
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
 	"github.com/giantswarm/rbac-operator/pkg/project"
-	"github.com/giantswarm/rbac-operator/service/controller/defaultnamespace/defaultnamespacetest"
 )
 
 func TestGetRoleBindingFromTemplate(t *testing.T) {
@@ -759,7 +758,7 @@ func TestReconcile(t *testing.T) {
 				if err := k8sClientFake.CtrlClient().List(ctx, roleBindingList); err != nil {
 					t.Fatalf("failed to get role bindings: %s", err)
 				}
-				defaultnamespacetest.RoleBindingsShouldEqual(t, tc.expectedRoleBindings, roleBindingList.Items)
+				roleBindingsShouldEqual(t, tc.expectedRoleBindings, roleBindingList.Items)
 			}
 
 			if tc.expectedStatus != nil {
@@ -1166,5 +1165,54 @@ func getTestRoleBindingInNS(namespace string) *rbacv1.RoleBinding {
 			{Kind: "Group", Name: "test-group"},
 			{Kind: "ServiceAccount", Name: "test-SA", Namespace: "org-example"},
 		},
+	}
+}
+
+// roleBindingsShouldEqual checks that actual holds a RoleBinding for each
+// expected one, with the same subjects and, if expected sets them, the same
+// owner references.
+func roleBindingsShouldEqual(t *testing.T, expected []*rbacv1.RoleBinding, actual []rbacv1.RoleBinding) {
+	t.Helper()
+	if len(expected) != len(actual) {
+		t.Fatalf("role bindings do not equal: expected length %d, actual %d", len(expected), len(actual))
+	}
+	for _, expectedItem := range expected {
+		hasItem := false
+		for _, actualItem := range actual {
+			if expectedItem.Name == actualItem.Name && expectedItem.Namespace == actualItem.Namespace {
+				hasItem = true
+				subjectsShouldEqual(t, actualItem.Kind, actualItem.Name, expectedItem.Subjects, actualItem.Subjects)
+				if len(expectedItem.OwnerReferences) > 0 {
+					if !reflect.DeepEqual(expectedItem.OwnerReferences, actualItem.OwnerReferences) {
+						t.Fatalf("owner references mismatch on RoleBinding %s/%s: expected %v, got %v",
+							expectedItem.Namespace, expectedItem.Name, expectedItem.OwnerReferences, actualItem.OwnerReferences)
+					}
+				}
+				break
+			}
+		}
+		if !hasItem {
+			t.Fatalf("missing role binding %v", expectedItem)
+		}
+	}
+}
+
+// subjectsShouldEqual compares subjects by kind and name.
+func subjectsShouldEqual(t *testing.T, kind string, name string, expected []rbacv1.Subject, actual []rbacv1.Subject) {
+	t.Helper()
+	if len(expected) != len(actual) {
+		t.Fatalf("incorrect number of subjects in %s %s: expected %d, actual %d", kind, name, len(expected), len(actual))
+	}
+	for _, expectedSubject := range expected {
+		hasSubject := false
+		for _, actualSubject := range actual {
+			if expectedSubject.Kind == actualSubject.Kind && expectedSubject.Name == actualSubject.Name {
+				hasSubject = true
+				break
+			}
+		}
+		if !hasSubject {
+			t.Fatalf("missing subject %v in %s %s", expectedSubject, kind, name)
+		}
 	}
 }
