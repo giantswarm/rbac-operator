@@ -8,7 +8,6 @@ import (
 
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	security "github.com/giantswarm/organization-operator/api/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -68,7 +67,7 @@ func TestDefaultRBACReconciler_CreatesResources(t *testing.T) {
 
 			result := reconcileDefaultRBAC(t, r)
 			if result.RequeueAfter == 0 {
-				t.Fatalf("expected a periodic requeue, got %v", result)
+				t.Fatalf("expected a periodic requeue to pick up changes discovery has no event for, got %v", result)
 			}
 
 			count := func(list client.ObjectList, opts ...client.ListOption) int {
@@ -162,11 +161,38 @@ func TestDefaultRBACReconciler_ReadAllFromDiscovery(t *testing.T) {
 	checkReadAllResources(t, c, []string{"pods", "deployments", "pods/log"})
 }
 
+// Every write to read-all triggers another reconcile, so a different
+// discovery order must not rewrite it.
+func TestDefaultRBACReconciler_ReadAllIgnoresDiscoveryOrder(t *testing.T) {
+	ctx := context.Background()
+	pods := defaultnamespacetest.NewApiResource("", "v1", "Pod", "pods", true)
+	deployments := defaultnamespacetest.NewApiResource("apps", "v1", "Deployment", "deployments", true)
+	clientset := defaultnamespacetest.NewClientSet().WithResources(deployments, pods)
+	r, c := newDefaultRBACReconciler(t, "capa")
+	r.DiscoveryClient = clientset.Discovery()
+
+	reconcileDefaultRBAC(t, r)
+	cr := &rbacv1.ClusterRole{}
+	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.DefaultReadAllPermissionsName}, cr); err != nil {
+		t.Fatalf("getting read-all: %v", err)
+	}
+	before := cr.ResourceVersion
+
+	clientset.WithResources(pods, deployments)
+	reconcileDefaultRBAC(t, r)
+	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.DefaultReadAllPermissionsName}, cr); err != nil {
+		t.Fatalf("getting read-all: %v", err)
+	}
+	if cr.ResourceVersion != before {
+		t.Fatalf("expected read-all to be left alone, resourceVersion changed from %s to %s", before, cr.ResourceVersion)
+	}
+}
+
 func TestDefaultRBACReconciler_RequiresDiscovery(t *testing.T) {
 	r, _ := newDefaultRBACReconciler(t, "capa")
 	r.DiscoveryClient = nil
 
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: pkgkey.DefaultNamespaceName}}); err == nil {
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err == nil {
 		t.Fatal("expected an error without a discovery client")
 	}
 }
@@ -263,20 +289,8 @@ func TestDefaultRBACReconciler_UpdatesRoleBindingTemplates(t *testing.T) {
 	}
 }
 
-func TestDefaultRBACReconciler_SkipsNonDefault(t *testing.T) {
-	r, c := newDefaultRBACReconciler(t, "capa", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}})
-
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: "other"}}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	err := c.Get(context.Background(), client.ObjectKey{Name: pkgkey.DefaultReadAllPermissionsName}, &rbacv1.ClusterRole{})
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("expected nothing to be created, got %v", err)
-	}
-}
-
 // newDefaultRBACReconciler returns a reconciler for a cluster with the
-// default namespace and the built-in cluster-admin ClusterRole.
+// built-in cluster-admin ClusterRole.
 func newDefaultRBACReconciler(t *testing.T, provider string, objects ...client.Object) (*controller.DefaultRBACReconciler, client.Client) {
 	t.Helper()
 	s := runtime.NewScheme()
@@ -286,7 +300,6 @@ func newDefaultRBACReconciler(t *testing.T, provider string, objects ...client.O
 		}
 	}
 	objects = append(objects,
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.DefaultNamespaceName}},
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName, Labels: map[string]string{}}},
 	)
 	c := clientfake.NewClientBuilder().WithScheme(s).WithObjects(objects...).Build()
@@ -303,7 +316,7 @@ func newDefaultRBACReconciler(t *testing.T, provider string, objects ...client.O
 
 func reconcileDefaultRBAC(t *testing.T, r *controller.DefaultRBACReconciler) reconcile.Result {
 	t.Helper()
-	result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: pkgkey.DefaultNamespaceName}})
+	result, err := r.Reconcile(context.Background(), reconcile.Request{})
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
