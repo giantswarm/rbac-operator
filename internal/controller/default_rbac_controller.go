@@ -27,9 +27,9 @@ import (
 	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
-// DefaultNamespaceReconciler bootstraps global ClusterRoles, the automation ServiceAccount,
+// DefaultRBACReconciler bootstraps global ClusterRoles, the automation ServiceAccount,
 // user-group bindings, and flux RoleBindingTemplates. Triggered by the default namespace.
-type DefaultNamespaceReconciler struct {
+type DefaultRBACReconciler struct {
 	client.Client
 	Scheme          *runtime.Scheme
 	DiscoveryClient discovery.DiscoveryInterface // needed for read-all ClusterRole
@@ -51,7 +51,7 @@ type DefaultNamespaceReconciler struct {
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=rolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="auth.giantswarm.io",resources=rolebindingtemplates,verbs=get;list;watch;create;update;patch
 
-func (r *DefaultNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
 	ns := &corev1.Namespace{}
@@ -105,7 +105,7 @@ const defaultNamespaceResyncPeriod = 5 * time.Minute
 
 // ensureReadAllClusterRole builds the read-all ClusterRole from server-discovered
 // resources, leaving out ConfigMaps and Secrets.
-func (r *DefaultNamespaceReconciler) ensureReadAllClusterRole(ctx context.Context) error {
+func (r *DefaultRBACReconciler) ensureReadAllClusterRole(ctx context.Context) error {
 	// No fallback: a wildcard rule would grant read access to Secrets.
 	if r.DiscoveryClient == nil {
 		return fmt.Errorf("discovery client is required to build the %s ClusterRole", pkgkey.DefaultReadAllPermissionsName)
@@ -157,7 +157,7 @@ type clusterRoleSpec struct {
 }
 
 // namedClusterRoleSpecs returns all global ClusterRoles except read-all (which needs discovery).
-func (r *DefaultNamespaceReconciler) namedClusterRoleSpecs() []clusterRoleSpec {
+func (r *DefaultRBACReconciler) namedClusterRoleSpecs() []clusterRoleSpec {
 	specs := []clusterRoleSpec{
 		{
 			name:        pkgkey.WriteOrganizationsPermissionsName,
@@ -262,7 +262,7 @@ func (r *DefaultNamespaceReconciler) namedClusterRoleSpecs() []clusterRoleSpec {
 	return specs
 }
 
-func (r *DefaultNamespaceReconciler) ensureClusterRole(ctx context.Context, name, note string, displayInUI bool, rules []rbacv1.PolicyRule) error {
+func (r *DefaultRBACReconciler) ensureClusterRole(ctx context.Context, name, note string, displayInUI bool, rules []rbacv1.PolicyRule) error {
 	displayVal := "false"
 	if displayInUI {
 		displayVal = "true"
@@ -288,7 +288,7 @@ func (r *DefaultNamespaceReconciler) ensureClusterRole(ctx context.Context, name
 // Kyverno's background controller in every org namespace. It has no
 // DisplayInUserInterface label: it grants read access to Secrets, so it isn't
 // offered to customers.
-func (r *DefaultNamespaceReconciler) ensureWriteKyvernoGeneratedESOClusterRole(ctx context.Context) error {
+func (r *DefaultRBACReconciler) ensureWriteKyvernoGeneratedESOClusterRole(ctx context.Context) error {
 	cr := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteKyvernoGeneratedESOResourcesPermissionsName}}
 	_, err := ctrl.CreateOrUpdate(ctx, r.Client, cr, func() error {
 		if cr.Labels == nil {
@@ -313,7 +313,7 @@ func (r *DefaultNamespaceReconciler) ensureWriteKyvernoGeneratedESOClusterRole(c
 
 // labelBuiltinClusterRoles adds display and managed-by labels to Kubernetes built-in ClusterRoles.
 // The list comes from service/controller/defaultnamespace/key/key.go DefaultClusterRolesToDisplayInUI().
-func (r *DefaultNamespaceReconciler) labelBuiltinClusterRoles(ctx context.Context) error {
+func (r *DefaultRBACReconciler) labelBuiltinClusterRoles(ctx context.Context) error {
 	for _, name := range defaultBuiltinClusterRoles() {
 		cr := &rbacv1.ClusterRole{}
 		if err := r.Get(ctx, client.ObjectKey{Name: name}, cr); apierrors.IsNotFound(err) {
@@ -342,7 +342,7 @@ func defaultBuiltinClusterRoles() []string {
 	return []string{"cluster-admin"}
 }
 
-func (r *DefaultNamespaceReconciler) ensureAutomationSA(ctx context.Context) error {
+func (r *DefaultRBACReconciler) ensureAutomationSA(ctx context.Context) error {
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName,
 	}}
@@ -405,7 +405,7 @@ func (r *DefaultNamespaceReconciler) ensureAutomationSA(ctx context.Context) err
 	return err
 }
 
-func (r *DefaultNamespaceReconciler) ensureUserGroupBindings(ctx context.Context) error {
+func (r *DefaultRBACReconciler) ensureUserGroupBindings(ctx context.Context) error {
 	if err := r.ensureCRB(ctx,
 		pkgkey.WriteAllGSGroupClusterRoleBindingName(),
 		pkgkey.ClusterAdminClusterRoleName,
@@ -468,7 +468,7 @@ func (r *DefaultNamespaceReconciler) ensureUserGroupBindings(ctx context.Context
 	return nil
 }
 
-func (r *DefaultNamespaceReconciler) ensureCRB(ctx context.Context, name, roleName string, subjects []rbacv1.Subject) error {
+func (r *DefaultRBACReconciler) ensureCRB(ctx context.Context, name, roleName string, subjects []rbacv1.Subject) error {
 	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	_, err := ctrl.CreateOrUpdate(ctx, r.Client, crb, func() error {
 		if crb.Labels == nil {
@@ -482,7 +482,7 @@ func (r *DefaultNamespaceReconciler) ensureCRB(ctx context.Context, name, roleNa
 	return err
 }
 
-func (r *DefaultNamespaceReconciler) ensureCatalogsRole(ctx context.Context) error {
+func (r *DefaultRBACReconciler) ensureCatalogsRole(ctx context.Context) error {
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.ReadDefaultCatalogsRole, Namespace: pkgkey.DefaultNamespaceName,
 	}}
@@ -505,7 +505,7 @@ func (r *DefaultNamespaceReconciler) ensureCatalogsRole(ctx context.Context) err
 	return err
 }
 
-func (r *DefaultNamespaceReconciler) ensureFluxRoleBindingTemplates(ctx context.Context) error {
+func (r *DefaultRBACReconciler) ensureFluxRoleBindingTemplates(ctx context.Context) error {
 	writeAllSubjects := []rbacv1.Subject{
 		{Kind: "ServiceAccount", Name: pkgkey.AutomationServiceAccountName},
 		{Kind: "ServiceAccount", Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName},
@@ -565,7 +565,7 @@ func makeFluxRBT(name, role string, subjects []rbacv1.Subject) v1alpha1.RoleBind
 	}
 }
 
-func (r *DefaultNamespaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	defaultPredicate := predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return obj.GetName() == pkgkey.DefaultNamespaceName
 	})
