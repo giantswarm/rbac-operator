@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/giantswarm/k8smetadata/pkg/annotation"
@@ -14,21 +16,36 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
-
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
 	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
-// DefaultRBACReconciler bootstraps global ClusterRoles, the automation ServiceAccount,
-// user-group bindings, and flux RoleBindingTemplates. Triggered by the default namespace.
+// readAllResyncPeriod is how often read-all is rebuilt. Discovery can't be
+// watched, and some new resource types change no CRD or APIService:
+//   - a new built-in resource in an existing group version, e.g. after a
+//     cluster upgrade
+//   - a new resource in an existing aggregated API
+const readAllResyncPeriod = 5 * time.Minute
+
+// DefaultRBACReconciler manages the default RBAC the operator always provides,
+// independent of any organization or cluster: the global ClusterRoles, the
+// automation ServiceAccount, the user group bindings and the flux
+// RoleBindingTemplates. Some of these live in the default namespace, but the
+// controller does not reconcile that namespace. It watches the objects it
+// manages, and the CRDs and APIServices that make up the read-all ClusterRole,
+// and recreates all of it on any change and every readAllResyncPeriod.
 type DefaultRBACReconciler struct {
 	client.Client
 	Scheme          *runtime.Scheme
@@ -43,7 +60,8 @@ type DefaultRBACReconciler struct {
 	Provider               string
 }
 
-// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
+// +kubebuilder:rbac:groups="apiextensions.k8s.io",resources=customresourcedefinitions,verbs=get;list;watch
+// +kubebuilder:rbac:groups="apiregistration.k8s.io",resources=apiservices,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterroles,verbs=get;list;watch;create;update;patch;bind;escalate
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
@@ -51,21 +69,15 @@ type DefaultRBACReconciler struct {
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=rolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="auth.giantswarm.io",resources=rolebindingtemplates,verbs=get;list;watch;create;update;patch
 
-func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+// defaultRBACRequest is the only request this controller handles: every watch
+// maps to it, so the work queue holds at most one item.
+var defaultRBACRequest = ctrl.Request{NamespacedName: types.NamespacedName{Name: "default-rbac"}}
+
+// Reconcile ignores the request and always reconciles all of the default RBAC.
+func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, req.NamespacedName, ns); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
-	}
-	if ns.Name != pkgkey.DefaultNamespaceName {
-		return ctrl.Result{}, nil
-	}
-
-	log.Info("reconciling default namespace RBAC")
+	log.Info("reconciling default RBAC")
 
 	if err := r.ensureReadAllClusterRole(ctx); err != nil {
 		return ctrl.Result{}, fmt.Errorf("read-all ClusterRole: %w", err)
@@ -94,14 +106,8 @@ func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, fmt.Errorf("flux RoleBindingTemplates: %w", err)
 	}
 
-	// Nothing watches the objects created here, so re-run periodically like the
-	// operatorkit controller did, to undo drift and pick up new resource types
-	// for read-all.
-	return ctrl.Result{RequeueAfter: defaultNamespaceResyncPeriod}, nil
+	return ctrl.Result{RequeueAfter: readAllResyncPeriod}, nil
 }
-
-// defaultNamespaceResyncPeriod matches operatorkit's DefaultResyncPeriod.
-const defaultNamespaceResyncPeriod = 5 * time.Minute
 
 // ensureReadAllClusterRole builds the read-all ClusterRole from server-discovered
 // resources, leaving out ConfigMaps and Secrets.
@@ -138,6 +144,11 @@ func (r *DefaultRBACReconciler) ensureReadAllClusterRole(ctx context.Context) er
 			})
 		}
 	}
+	// Every write to read-all triggers another reconcile, so the rules must not
+	// change when only the discovery order does.
+	slices.SortFunc(rules, func(a, b rbacv1.PolicyRule) int {
+		return cmp.Or(cmp.Compare(a.APIGroups[0], b.APIGroups[0]), cmp.Compare(a.Resources[0], b.Resources[0]))
+	})
 	// ServerPreferredResources leaves out subresources, but customers need
 	// pods/log for pod logging.
 	rules = append(rules, rbacv1.PolicyRule{
@@ -566,13 +577,49 @@ func makeFluxRBT(name, role string, subjects []rbacv1.Subject) v1alpha1.RoleBind
 }
 
 func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	defaultPredicate := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetName() == pkgkey.DefaultNamespaceName
+	enqueue := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+		return []reconcile.Request{defaultRBACRequest}
 	})
-	// Named, because the org namespace controller also reconciles Namespaces
-	// and controller names must be unique.
+	managed := builder.WithPredicates(defaultRBACManagedPredicate())
+
+	// The initial list of each watch triggers the first reconcile at startup.
 	return ctrl.NewControllerManagedBy(mgr).
-		Named("defaultnamespace").
-		For(&corev1.Namespace{}, builder.WithPredicates(defaultPredicate)).
+		Named("defaultrbac").
+		Watches(&rbacv1.ClusterRole{}, enqueue, managed).
+		Watches(&rbacv1.ClusterRoleBinding{}, enqueue, managed).
+		Watches(&rbacv1.Role{}, enqueue, managed).
+		Watches(&rbacv1.RoleBinding{}, enqueue, managed).
+		Watches(&corev1.ServiceAccount{}, enqueue, managed).
+		Watches(&v1alpha1.RoleBindingTemplate{}, enqueue, managed).
+		// CRDs and APIServices are watched as metadata only, since their types
+		// aren't in the scheme. Updates are watched too, a new CRD is only in
+		// discovery once it is Established, and a new aggregated API once its
+		// APIService is Available. Both are status updates.
+		WatchesMetadata(partialObjectMetadata("apiextensions.k8s.io/v1", "CustomResourceDefinition"), enqueue).
+		WatchesMetadata(partialObjectMetadata("apiregistration.k8s.io/v1", "APIService"), enqueue).
 		Complete(r)
+}
+
+// defaultRBACManagedPredicate matches objects managed by this operator, and
+// the built-in ClusterRoles it labels. An update matches when either the old
+// or the new object does, so removing the managed-by label still triggers a
+// reconcile that puts it back.
+func defaultRBACManagedPredicate() predicate.Predicate {
+	matches := func(obj client.Object) bool {
+		if obj.GetLabels()[k8smetadata.ManagedBy] == project.Name() {
+			return true
+		}
+		_, isClusterRole := obj.(*rbacv1.ClusterRole)
+		return isClusterRole && slices.Contains(defaultBuiltinClusterRoles(), obj.GetName())
+	}
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return matches(e.Object) },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return matches(e.Object) },
+		UpdateFunc:  func(e event.UpdateEvent) bool { return matches(e.ObjectOld) || matches(e.ObjectNew) },
+		GenericFunc: func(e event.GenericEvent) bool { return matches(e.Object) },
+	}
+}
+
+func partialObjectMetadata(apiVersion, kind string) *metav1.PartialObjectMetadata {
+	return &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{APIVersion: apiVersion, Kind: kind}}
 }
