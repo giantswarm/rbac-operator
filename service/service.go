@@ -301,6 +301,12 @@ func (s *Service) Boot(ctx context.Context) {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
+		for _, r := range controller.LegacyFinalizerReconcilers(s.kubebuilderManager.GetClient()) {
+			if err := r.SetupWithManager(s.kubebuilderManager); err != nil {
+				panic(microerror.JSON(microerror.Mask(err)))
+			}
+		}
+
 		go func() {
 			err := s.operatorCollector.Boot(ctx)
 			if err != nil {
