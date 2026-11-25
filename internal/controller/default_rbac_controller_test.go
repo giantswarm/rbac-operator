@@ -31,7 +31,7 @@ var (
 )
 
 // Ported from service/controller/defaultnamespace/defaultnamespace_test.go.
-func TestDefaultNamespaceReconciler_CreatesResources(t *testing.T) {
+func TestDefaultRBACReconciler_CreatesResources(t *testing.T) {
 	testCases := []struct {
 		name                         string
 		provider                     string
@@ -64,9 +64,9 @@ func TestDefaultNamespaceReconciler_CreatesResources(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			r, c := newDefaultNamespaceReconciler(t, tc.provider)
+			r, c := newDefaultRBACReconciler(t, tc.provider)
 
-			result := reconcileDefaultNamespace(t, r)
+			result := reconcileDefaultRBAC(t, r)
 			if result.RequeueAfter == 0 {
 				t.Fatalf("expected a periodic requeue, got %v", result)
 			}
@@ -90,16 +90,16 @@ func TestDefaultNamespaceReconciler_CreatesResources(t *testing.T) {
 // Ported from service/controller/defaultnamespace/resource/usergroups/create_test.go
 // (case 1, from #818): customer admins must not keep cluster-admin on the
 // whole cluster, but keep it in the default namespace.
-func TestDefaultNamespaceReconciler_RemovesCustomerClusterAdminBinding(t *testing.T) {
+func TestDefaultRBACReconciler_RemovesCustomerClusterAdminBinding(t *testing.T) {
 	ctx := context.Background()
 	stale := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()},
 		Subjects:   dnsCustomerAdmins,
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.ClusterAdminClusterRoleName},
 	}
-	r, c := newDefaultNamespaceReconciler(t, "capa", stale)
+	r, c := newDefaultRBACReconciler(t, "capa", stale)
 
-	reconcileDefaultNamespace(t, r)
+	reconcileDefaultRBAC(t, r)
 
 	err := c.Get(ctx, client.ObjectKey{Name: stale.Name}, &rbacv1.ClusterRoleBinding{})
 	if !apierrors.IsNotFound(err) {
@@ -116,14 +116,14 @@ func TestDefaultNamespaceReconciler_RemovesCustomerClusterAdminBinding(t *testin
 
 // Ported from service/controller/defaultnamespace/resource/usergroups/create_test.go:
 // with only reader groups configured, they get read-all and nothing else.
-func TestDefaultNamespaceReconciler_CustomerReadersOnly(t *testing.T) {
+func TestDefaultRBACReconciler_CustomerReadersOnly(t *testing.T) {
 	ctx := context.Background()
 	readers := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "readers"}}
-	r, c := newDefaultNamespaceReconciler(t, "capa")
+	r, c := newDefaultRBACReconciler(t, "capa")
 	r.CustomerAdminSubjects = nil
 	r.CustomerReaderSubjects = readers
 
-	reconcileDefaultNamespace(t, r)
+	reconcileDefaultRBAC(t, r)
 
 	crb := &rbacv1.ClusterRoleBinding{}
 	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.ReadAllCustomerGroupClusterRoleBindingName()}, crb); err != nil {
@@ -140,16 +140,16 @@ func TestDefaultNamespaceReconciler_CustomerReadersOnly(t *testing.T) {
 
 // Ported from service/controller/defaultnamespace/resource/clusterroles/create_test.go
 // (case 2): read-all follows the discovered resources.
-func TestDefaultNamespaceReconciler_ReadAllFromDiscovery(t *testing.T) {
+func TestDefaultRBACReconciler_ReadAllFromDiscovery(t *testing.T) {
 	clientset := defaultnamespacetest.NewClientSet().WithResources(
 		defaultnamespacetest.NewApiResource("", "v1", "Pod", "pods", true),
 		defaultnamespacetest.NewApiResource("", "v1", "ConfigMap", "configmaps", true),
 		defaultnamespacetest.NewApiResource("", "v1", "Secret", "secrets", true),
 	)
-	r, c := newDefaultNamespaceReconciler(t, "capa")
+	r, c := newDefaultRBACReconciler(t, "capa")
 	r.DiscoveryClient = clientset.Discovery()
 
-	reconcileDefaultNamespace(t, r)
+	reconcileDefaultRBAC(t, r)
 	checkReadAllResources(t, c, []string{"pods", "pods/log"})
 
 	// A newly installed resource type shows up on the next reconcile.
@@ -158,12 +158,12 @@ func TestDefaultNamespaceReconciler_ReadAllFromDiscovery(t *testing.T) {
 		defaultnamespacetest.NewApiResource("", "v1", "Secret", "secrets", true),
 		defaultnamespacetest.NewApiResource("apps", "v1", "Deployment", "deployments", true),
 	)
-	reconcileDefaultNamespace(t, r)
+	reconcileDefaultRBAC(t, r)
 	checkReadAllResources(t, c, []string{"pods", "deployments", "pods/log"})
 }
 
-func TestDefaultNamespaceReconciler_RequiresDiscovery(t *testing.T) {
-	r, _ := newDefaultNamespaceReconciler(t, "capa")
+func TestDefaultRBACReconciler_RequiresDiscovery(t *testing.T) {
+	r, _ := newDefaultRBACReconciler(t, "capa")
 	r.DiscoveryClient = nil
 
 	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: pkgkey.DefaultNamespaceName}}); err == nil {
@@ -171,9 +171,9 @@ func TestDefaultNamespaceReconciler_RequiresDiscovery(t *testing.T) {
 	}
 }
 
-func TestDefaultNamespaceReconciler_WriteFluxResources(t *testing.T) {
-	r, c := newDefaultNamespaceReconciler(t, "capa")
-	reconcileDefaultNamespace(t, r)
+func TestDefaultRBACReconciler_WriteFluxResources(t *testing.T) {
+	r, c := newDefaultRBACReconciler(t, "capa")
+	reconcileDefaultRBAC(t, r)
 
 	cr := &rbacv1.ClusterRole{}
 	if err := c.Get(context.Background(), client.ObjectKey{Name: pkgkey.WriteFluxResourcesPermissionsName}, cr); err != nil {
@@ -190,9 +190,9 @@ func TestDefaultNamespaceReconciler_WriteFluxResources(t *testing.T) {
 	}
 }
 
-func TestDefaultNamespaceReconciler_WriteKyvernoGeneratedExternalSecrets(t *testing.T) {
-	r, c := newDefaultNamespaceReconciler(t, "capa")
-	reconcileDefaultNamespace(t, r)
+func TestDefaultRBACReconciler_WriteKyvernoGeneratedExternalSecrets(t *testing.T) {
+	r, c := newDefaultRBACReconciler(t, "capa")
+	reconcileDefaultRBAC(t, r)
 
 	cr := &rbacv1.ClusterRole{}
 	if err := c.Get(context.Background(), client.ObjectKey{Name: pkgkey.WriteKyvernoGeneratedESOResourcesPermissionsName}, cr); err != nil {
@@ -212,11 +212,11 @@ func TestDefaultNamespaceReconciler_WriteKyvernoGeneratedExternalSecrets(t *test
 
 // Ported from service/controller/defaultnamespace/resource/clusterroles/create_test.go
 // (Test_ClusterRoleLabeling).
-func TestDefaultNamespaceReconciler_LabelsClusterAdmin(t *testing.T) {
+func TestDefaultRBACReconciler_LabelsClusterAdmin(t *testing.T) {
 	ctx := context.Background()
-	r, c := newDefaultNamespaceReconciler(t, "capa")
+	r, c := newDefaultRBACReconciler(t, "capa")
 
-	reconcileDefaultNamespace(t, r)
+	reconcileDefaultRBAC(t, r)
 	cr := &rbacv1.ClusterRole{}
 	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.ClusterAdminClusterRoleName}, cr); err != nil {
 		t.Fatalf("getting cluster-admin: %v", err)
@@ -227,7 +227,7 @@ func TestDefaultNamespaceReconciler_LabelsClusterAdmin(t *testing.T) {
 
 	// Already labelled: no further writes.
 	before := cr.ResourceVersion
-	reconcileDefaultNamespace(t, r)
+	reconcileDefaultRBAC(t, r)
 	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.ClusterAdminClusterRoleName}, cr); err != nil {
 		t.Fatalf("getting cluster-admin: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestDefaultNamespaceReconciler_LabelsClusterAdmin(t *testing.T) {
 	}
 }
 
-func TestDefaultNamespaceReconciler_UpdatesRoleBindingTemplates(t *testing.T) {
+func TestDefaultRBACReconciler_UpdatesRoleBindingTemplates(t *testing.T) {
 	ctx := context.Background()
 	stale := &v1alpha1.RoleBindingTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: pkgkey.FluxReconcilerRoleBindingName},
@@ -246,9 +246,9 @@ func TestDefaultNamespaceReconciler_UpdatesRoleBindingTemplates(t *testing.T) {
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.ClusterAdminClusterRoleName},
 		}},
 	}
-	r, c := newDefaultNamespaceReconciler(t, "capa", stale)
+	r, c := newDefaultRBACReconciler(t, "capa", stale)
 
-	reconcileDefaultNamespace(t, r)
+	reconcileDefaultRBAC(t, r)
 
 	got := &v1alpha1.RoleBindingTemplate{}
 	if err := c.Get(ctx, client.ObjectKey{Name: stale.Name}, got); err != nil {
@@ -263,8 +263,8 @@ func TestDefaultNamespaceReconciler_UpdatesRoleBindingTemplates(t *testing.T) {
 	}
 }
 
-func TestDefaultNamespaceReconciler_SkipsNonDefault(t *testing.T) {
-	r, c := newDefaultNamespaceReconciler(t, "capa", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}})
+func TestDefaultRBACReconciler_SkipsNonDefault(t *testing.T) {
+	r, c := newDefaultRBACReconciler(t, "capa", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}})
 
 	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: "other"}}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -275,9 +275,9 @@ func TestDefaultNamespaceReconciler_SkipsNonDefault(t *testing.T) {
 	}
 }
 
-// newDefaultNamespaceReconciler returns a reconciler for a cluster with the
+// newDefaultRBACReconciler returns a reconciler for a cluster with the
 // default namespace and the built-in cluster-admin ClusterRole.
-func newDefaultNamespaceReconciler(t *testing.T, provider string, objects ...client.Object) (*controller.DefaultNamespaceReconciler, client.Client) {
+func newDefaultRBACReconciler(t *testing.T, provider string, objects ...client.Object) (*controller.DefaultRBACReconciler, client.Client) {
 	t.Helper()
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, security.AddToScheme, v1alpha1.AddToScheme} {
@@ -290,7 +290,7 @@ func newDefaultNamespaceReconciler(t *testing.T, provider string, objects ...cli
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName, Labels: map[string]string{}}},
 	)
 	c := clientfake.NewClientBuilder().WithScheme(s).WithObjects(objects...).Build()
-	return &controller.DefaultNamespaceReconciler{
+	return &controller.DefaultRBACReconciler{
 		Client:                 c,
 		Scheme:                 s,
 		DiscoveryClient:        defaultnamespacetest.NewClientSet().Discovery(),
@@ -301,7 +301,7 @@ func newDefaultNamespaceReconciler(t *testing.T, provider string, objects ...cli
 	}, c
 }
 
-func reconcileDefaultNamespace(t *testing.T, r *controller.DefaultNamespaceReconciler) reconcile.Result {
+func reconcileDefaultRBAC(t *testing.T, r *controller.DefaultRBACReconciler) reconcile.Result {
 	t.Helper()
 	result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: pkgkey.DefaultNamespaceName}})
 	if err != nil {

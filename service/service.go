@@ -280,7 +280,7 @@ func (s *Service) Boot(ctx context.Context) {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
-		if err := (&controller.DefaultNamespaceReconciler{
+		if err := (&controller.DefaultRBACReconciler{
 			Client:                 s.kubebuilderManager.GetClient(),
 			Scheme:                 s.kubebuilderManager.GetScheme(),
 			DiscoveryClient:        s.discoveryClient,
