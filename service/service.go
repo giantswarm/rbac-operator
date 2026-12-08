@@ -283,11 +283,17 @@ func (s *Service) Boot(ctx context.Context) {
 		if err := (&controller.DefaultRBACReconciler{
 			Client:                 s.kubebuilderManager.GetClient(),
 			Scheme:                 s.kubebuilderManager.GetScheme(),
-			DiscoveryClient:        s.discoveryClient,
 			CustomerAdminSubjects:  s.customerAdminSubjects,
 			CustomerReaderSubjects: s.customerReaderSubjects,
 			GSAdminSubjects:        s.gsAdminSubjects,
 			Provider:               s.provider,
+		}).SetupWithManager(s.kubebuilderManager); err != nil {
+			panic(microerror.JSON(microerror.Mask(err)))
+		}
+
+		if err := (&controller.DefaultRBACDiscoveryReconciler{
+			Client:          s.kubebuilderManager.GetClient(),
+			DiscoveryClient: s.discoveryClient,
 		}).SetupWithManager(s.kubebuilderManager); err != nil {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}

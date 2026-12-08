@@ -16,8 +16,6 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -49,7 +47,7 @@ func TestDefaultRBACReconciler_CreatesResources(t *testing.T) {
 		{
 			name:                         "all resources on CAPA",
 			provider:                     "capa",
-			expectedClusterRoles:         13,
+			expectedClusterRoles:         12, // including the built-in cluster-admin, without read-all
 			expectedClusterRoleBindings:  10,
 			expectedRoles:                1,
 			expectedRoleBindings:         2,
@@ -58,7 +56,7 @@ func TestDefaultRBACReconciler_CreatesResources(t *testing.T) {
 		{
 			name:                         "no AWS resources on other providers",
 			provider:                     "capz",
-			expectedClusterRoles:         12,
+			expectedClusterRoles:         11,
 			expectedClusterRoleBindings:  8,
 			expectedRoles:                1,
 			expectedRoleBindings:         2,
@@ -72,8 +70,8 @@ func TestDefaultRBACReconciler_CreatesResources(t *testing.T) {
 			r, c := newDefaultRBACReconciler(t, tc.provider)
 
 			result := reconcileDefaultRBAC(t, r)
-			if result.RequeueAfter == 0 {
-				t.Fatalf("expected a periodic requeue to pick up changes discovery has no event for, got %v", result)
+			if !result.IsZero() {
+				t.Fatalf("expected no requeue, changes are picked up by watches, got %v", result)
 			}
 
 			count := func(list client.ObjectList, opts ...client.ListOption) int {
@@ -93,22 +91,17 @@ func TestDefaultRBACReconciler_CreatesResources(t *testing.T) {
 }
 
 // Ported from service/controller/defaultnamespace/resource/usergroups/create_test.go
-// (case 1, from #818): customer admins must not keep cluster-admin on the
-// whole cluster, but keep it in the default namespace.
-func TestDefaultRBACReconciler_RemovesCustomerClusterAdminBinding(t *testing.T) {
+// (case 1, from #818): customer admins keep cluster-admin in the default
+// namespace, but not on the whole cluster.
+func TestDefaultRBACReconciler_CustomerAdminsInDefaultNamespace(t *testing.T) {
 	ctx := context.Background()
-	stale := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()},
-		Subjects:   dnsCustomerAdmins,
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.ClusterAdminClusterRoleName},
-	}
-	r, c := newDefaultRBACReconciler(t, "capa", stale)
+	r, c := newDefaultRBACReconciler(t, "capa")
 
 	reconcileDefaultRBAC(t, r)
 
-	err := c.Get(ctx, client.ObjectKey{Name: stale.Name}, &rbacv1.ClusterRoleBinding{})
+	err := c.Get(ctx, client.ObjectKey{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}, &rbacv1.ClusterRoleBinding{})
 	if !apierrors.IsNotFound(err) {
-		t.Fatalf("expected ClusterRoleBinding %s to be deleted, got %v", stale.Name, err)
+		t.Fatalf("expected no ClusterRoleBinding %s, got %v", pkgkey.WriteAllCustomerGroupClusterRoleBindingName(), err)
 	}
 	rb := &rbacv1.RoleBinding{}
 	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.WriteAllCustomerGroupRoleBindingName(), Namespace: pkgkey.DefaultNamespaceName}, rb); err != nil {
@@ -140,66 +133,6 @@ func TestDefaultRBACReconciler_CustomerReadersOnly(t *testing.T) {
 	err := c.Get(ctx, client.ObjectKey{Name: pkgkey.WriteOrganizationsCustomerGroupClusterRoleBindingName()}, &rbacv1.ClusterRoleBinding{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("expected no write-organizations customer binding, got %v", err)
-	}
-}
-
-// Ported from service/controller/defaultnamespace/resource/clusterroles/create_test.go
-// (case 2): read-all follows the discovered resources.
-func TestDefaultRBACReconciler_ReadAllFromDiscovery(t *testing.T) {
-	discoveryClient := newFakeDiscovery(
-		apiResource("", "v1", "pods"),
-		apiResource("", "v1", "configmaps"),
-		apiResource("", "v1", "secrets"),
-	)
-	r, c := newDefaultRBACReconciler(t, "capa")
-	r.DiscoveryClient = discoveryClient
-
-	reconcileDefaultRBAC(t, r)
-	checkReadAllResources(t, c, []string{"pods", "pods/log"})
-
-	// A newly installed resource type shows up on the next reconcile.
-	discoveryClient.setResources(
-		apiResource("", "v1", "pods"),
-		apiResource("", "v1", "secrets"),
-		apiResource("apps", "v1", "deployments"),
-	)
-	reconcileDefaultRBAC(t, r)
-	checkReadAllResources(t, c, []string{"pods", "deployments", "pods/log"})
-}
-
-// Every write to read-all triggers another reconcile, so a different
-// discovery order must not rewrite it.
-func TestDefaultRBACReconciler_ReadAllIgnoresDiscoveryOrder(t *testing.T) {
-	ctx := context.Background()
-	pods := apiResource("", "v1", "pods")
-	deployments := apiResource("apps", "v1", "deployments")
-	discoveryClient := newFakeDiscovery(deployments, pods)
-	r, c := newDefaultRBACReconciler(t, "capa")
-	r.DiscoveryClient = discoveryClient
-
-	reconcileDefaultRBAC(t, r)
-	cr := &rbacv1.ClusterRole{}
-	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.DefaultReadAllPermissionsName}, cr); err != nil {
-		t.Fatalf("getting read-all: %v", err)
-	}
-	before := cr.ResourceVersion
-
-	discoveryClient.setResources(pods, deployments)
-	reconcileDefaultRBAC(t, r)
-	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.DefaultReadAllPermissionsName}, cr); err != nil {
-		t.Fatalf("getting read-all: %v", err)
-	}
-	if cr.ResourceVersion != before {
-		t.Fatalf("expected read-all to be left alone, resourceVersion changed from %s to %s", before, cr.ResourceVersion)
-	}
-}
-
-func TestDefaultRBACReconciler_RequiresDiscovery(t *testing.T) {
-	r, _ := newDefaultRBACReconciler(t, "capa")
-	r.DiscoveryClient = nil
-
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err == nil {
-		t.Fatal("expected an error without a discovery client")
 	}
 }
 
@@ -239,32 +172,6 @@ func TestDefaultRBACReconciler_WriteKyvernoGeneratedExternalSecrets(t *testing.T
 	}
 	if !reflect.DeepEqual(cr.Rules, want) {
 		t.Errorf("unexpected rules - expected %v, received %v", want, cr.Rules)
-	}
-}
-
-// Ported from service/controller/defaultnamespace/resource/clusterroles/create_test.go
-// (Test_ClusterRoleLabeling).
-func TestDefaultRBACReconciler_LabelsClusterAdmin(t *testing.T) {
-	ctx := context.Background()
-	r, c := newDefaultRBACReconciler(t, "capa")
-
-	reconcileDefaultRBAC(t, r)
-	cr := &rbacv1.ClusterRole{}
-	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.ClusterAdminClusterRoleName}, cr); err != nil {
-		t.Fatalf("getting cluster-admin: %v", err)
-	}
-	if cr.Labels[k8smetadata.DisplayInUserInterface] != "true" || cr.Labels[k8smetadata.ManagedBy] != "Kubernetes" {
-		t.Fatalf("unexpected labels on cluster-admin: %v", cr.Labels)
-	}
-
-	// Already labelled: no further writes.
-	before := cr.ResourceVersion
-	reconcileDefaultRBAC(t, r)
-	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.ClusterAdminClusterRoleName}, cr); err != nil {
-		t.Fatalf("getting cluster-admin: %v", err)
-	}
-	if cr.ResourceVersion != before {
-		t.Fatalf("expected cluster-admin to be left alone, resourceVersion changed from %s to %s", before, cr.ResourceVersion)
 	}
 }
 
@@ -319,9 +226,9 @@ func TestDefaultRBACReconciler_ContinuesAfterFailedWrite(t *testing.T) {
 	}
 }
 
-// newDefaultRBACReconciler returns a reconciler for a cluster with the
-// built-in cluster-admin ClusterRole.
-func newDefaultRBACReconciler(t *testing.T, provider string, objects ...client.Object) (*DefaultRBACReconciler, client.Client) {
+// newDefaultRBACClient returns a fake client for a cluster with the built-in
+// cluster-admin ClusterRole.
+func newDefaultRBACClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, security.AddToScheme, v1alpha1.AddToScheme} {
@@ -332,11 +239,15 @@ func newDefaultRBACReconciler(t *testing.T, provider string, objects ...client.O
 	objects = append(objects,
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName, Labels: map[string]string{}}},
 	)
-	c := clientfake.NewClientBuilder().WithScheme(s).WithObjects(objects...).Build()
+	return clientfake.NewClientBuilder().WithScheme(s).WithObjects(objects...).Build()
+}
+
+func newDefaultRBACReconciler(t *testing.T, provider string, objects ...client.Object) (*DefaultRBACReconciler, client.Client) {
+	t.Helper()
+	c := newDefaultRBACClient(t, objects...)
 	return &DefaultRBACReconciler{
 		Client:                 c,
-		Scheme:                 s,
-		DiscoveryClient:        newFakeDiscovery(),
+		Scheme:                 c.Scheme(),
 		CustomerAdminSubjects:  dnsCustomerAdmins,
 		CustomerReaderSubjects: dnsCustomerAdmins,
 		GSAdminSubjects:        dnsGSAdmins,
@@ -351,21 +262,6 @@ func reconcileDefaultRBAC(t *testing.T, r *DefaultRBACReconciler) reconcile.Resu
 		t.Fatalf("reconcile: %v", err)
 	}
 	return result
-}
-
-func checkReadAllResources(t *testing.T, c client.Client, expected []string) {
-	t.Helper()
-	cr := &rbacv1.ClusterRole{}
-	if err := c.Get(context.Background(), client.ObjectKey{Name: pkgkey.DefaultReadAllPermissionsName}, cr); err != nil {
-		t.Fatalf("getting read-all: %v", err)
-	}
-	var got []string
-	for _, rule := range cr.Rules {
-		got = append(got, rule.Resources...)
-	}
-	if !slices.Equal(expected, got) {
-		t.Fatalf("unexpected read-all resources - expected %v, received %v", expected, got)
-	}
 }
 
 func checkCount(t *testing.T, what string, expected, received int) {
@@ -395,13 +291,8 @@ func TestDefaultRBACManagedPredicate(t *testing.T) {
 			expected: false,
 		},
 		{
-			name:     "built-in ClusterRole",
+			name:     "built-in ClusterRole, handled by the discovery controller",
 			obj:      &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName}},
-			expected: true,
-		},
-		{
-			name:     "other kind named like a built-in ClusterRole",
-			obj:      &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName}},
 			expected: false,
 		},
 		{
@@ -429,41 +320,4 @@ func TestDefaultRBACManagedPredicate(t *testing.T) {
 			t.Error("expected removing the managed-by label to trigger a reconcile")
 		}
 	})
-}
-
-// fakeDiscovery returns a fixed list of resources from
-// ServerPreferredResources, which client-go's fake discovery client does not
-// implement. Calling any other method panics.
-type fakeDiscovery struct {
-	discovery.DiscoveryInterface
-	lists []*metav1.APIResourceList
-}
-
-func newFakeDiscovery(resources ...metav1.APIResource) *fakeDiscovery {
-	d := &fakeDiscovery{}
-	d.setResources(resources...)
-	return d
-}
-
-// setResources replaces the discovered resources, grouped by group version in
-// the order given.
-func (d *fakeDiscovery) setResources(resources ...metav1.APIResource) {
-	d.lists = nil
-	for _, res := range resources {
-		gv := schema.GroupVersion{Group: res.Group, Version: res.Version}.String()
-		i := slices.IndexFunc(d.lists, func(l *metav1.APIResourceList) bool { return l.GroupVersion == gv })
-		if i < 0 {
-			d.lists = append(d.lists, &metav1.APIResourceList{GroupVersion: gv})
-			i = len(d.lists) - 1
-		}
-		d.lists[i].APIResources = append(d.lists[i].APIResources, res)
-	}
-}
-
-func (d *fakeDiscovery) ServerPreferredResources() ([]*metav1.APIResourceList, error) {
-	return d.lists, nil
-}
-
-func apiResource(group, version, name string) metav1.APIResource {
-	return metav1.APIResource{Name: name, Group: group, Version: version, Verbs: []string{"get", "list", "watch"}}
 }
