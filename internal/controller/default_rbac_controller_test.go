@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
@@ -19,6 +21,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -289,6 +292,30 @@ func TestDefaultRBACReconciler_UpdatesRoleBindingTemplates(t *testing.T) {
 	}
 	if !slices.Equal(pkgkey.FluxReconcilerServiceAccounts, names) {
 		t.Fatalf("unexpected subjects - expected %v, received %v", pkgkey.FluxReconcilerServiceAccounts, names)
+	}
+}
+
+// One failing write must not keep the other objects from being reconciled.
+func TestDefaultRBACReconciler_ContinuesAfterFailedWrite(t *testing.T) {
+	ctx := context.Background()
+	r, c := newDefaultRBACReconciler(t, "capa")
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetName() == pkgkey.WriteOrganizationsPermissionsName {
+				return errors.New("rejected")
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+
+	_, err := r.Reconcile(ctx, reconcile.Request{})
+	if err == nil || !strings.Contains(err.Error(), "rejected") {
+		t.Fatalf("expected the failed write to be reported, got %v", err)
+	}
+	for _, rbt := range []string{pkgkey.FluxCRDRoleBindingName, pkgkey.FluxReconcilerRoleBindingName} {
+		if err := c.Get(ctx, client.ObjectKey{Name: rbt}, &v1alpha1.RoleBindingTemplate{}); err != nil {
+			t.Errorf("expected RoleBindingTemplate %s despite the failed write: %v", rbt, err)
+		}
 	}
 }
 
