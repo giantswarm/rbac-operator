@@ -3,6 +3,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -195,48 +196,39 @@ func (r *DefaultRBACReconciler) deleteCustomerClusterAdminBinding(ctx context.Co
 	return nil
 }
 
+// ensureObjects tries every object, so one failing write does not keep the
+// others from being reconciled, and returns all failures together.
 func (r *DefaultRBACReconciler) ensureObjects(ctx context.Context, objs defaultRBACObjects) error {
+	var errs []error
 	for _, cr := range objs.ClusterRoles {
-		if err := r.ensureClusterRole(ctx, cr); err != nil {
-			return err
-		}
+		errs = append(errs, r.ensureClusterRole(ctx, cr))
 	}
 	for _, sa := range objs.ServiceAccounts {
-		if err := ensureObject(ctx, r.Client, &corev1.ServiceAccount{}, sa, func(*corev1.ServiceAccount) {}); err != nil {
-			return err
-		}
+		errs = append(errs, ensureObject(ctx, r.Client, &corev1.ServiceAccount{}, sa, func(*corev1.ServiceAccount) {}))
 	}
 	for _, role := range objs.Roles {
-		if err := ensureObject(ctx, r.Client, &rbacv1.Role{}, role, func(existing *rbacv1.Role) {
+		errs = append(errs, ensureObject(ctx, r.Client, &rbacv1.Role{}, role, func(existing *rbacv1.Role) {
 			existing.Rules = role.Rules
-		}); err != nil {
-			return err
-		}
+		}))
 	}
 	for _, crb := range objs.ClusterRoleBindings {
-		if err := ensureObject(ctx, r.Client, &rbacv1.ClusterRoleBinding{}, crb, func(existing *rbacv1.ClusterRoleBinding) {
+		errs = append(errs, ensureObject(ctx, r.Client, &rbacv1.ClusterRoleBinding{}, crb, func(existing *rbacv1.ClusterRoleBinding) {
 			existing.Subjects = crb.Subjects
 			existing.RoleRef = crb.RoleRef
-		}); err != nil {
-			return err
-		}
+		}))
 	}
 	for _, rb := range objs.RoleBindings {
-		if err := ensureObject(ctx, r.Client, &rbacv1.RoleBinding{}, rb, func(existing *rbacv1.RoleBinding) {
+		errs = append(errs, ensureObject(ctx, r.Client, &rbacv1.RoleBinding{}, rb, func(existing *rbacv1.RoleBinding) {
 			existing.Subjects = rb.Subjects
 			existing.RoleRef = rb.RoleRef
-		}); err != nil {
-			return err
-		}
+		}))
 	}
 	for _, rbt := range objs.RoleBindingTemplates {
-		if err := ensureObject(ctx, r.Client, &v1alpha1.RoleBindingTemplate{}, rbt, func(existing *v1alpha1.RoleBindingTemplate) {
+		errs = append(errs, ensureObject(ctx, r.Client, &v1alpha1.RoleBindingTemplate{}, rbt, func(existing *v1alpha1.RoleBindingTemplate) {
 			existing.Spec = rbt.Spec
-		}); err != nil {
-			return err
-		}
+		}))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (r *DefaultRBACReconciler) ensureClusterRole(ctx context.Context, cr *rbacv1.ClusterRole) error {
