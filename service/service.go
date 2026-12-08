@@ -280,7 +280,7 @@ func (s *Service) Boot(ctx context.Context) {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
-		if err := (&controller.DefaultRBACReconciler{
+		if err := (&controller.DefaultRBACStaticReconciler{
 			Client:                 s.kubebuilderManager.GetClient(),
 			Scheme:                 s.kubebuilderManager.GetScheme(),
 			CustomerAdminSubjects:  s.customerAdminSubjects,
@@ -291,7 +291,7 @@ func (s *Service) Boot(ctx context.Context) {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
-		if err := (&controller.DefaultRBACDiscoveryReconciler{
+		if err := (&controller.DefaultRBACReconciler{
 			Client:          s.kubebuilderManager.GetClient(),
 			DiscoveryClient: s.discoveryClient,
 		}).SetupWithManager(s.kubebuilderManager); err != nil {

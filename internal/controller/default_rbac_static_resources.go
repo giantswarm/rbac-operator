@@ -30,7 +30,7 @@ type defaultRBACObjects struct {
 	RoleBindingTemplates []*v1alpha1.RoleBindingTemplate
 }
 
-func (r *DefaultRBACReconciler) desiredDefaultRBAC() defaultRBACObjects {
+func (r *DefaultRBACStaticReconciler) desiredDefaultRBAC() defaultRBACObjects {
 	var objs defaultRBACObjects
 	objs.ClusterRoles = r.desiredClusterRoles()
 	objs.Roles = []*rbacv1.Role{desiredCatalogsRole()}
@@ -52,7 +52,7 @@ func (r *DefaultRBACReconciler) desiredDefaultRBAC() defaultRBACObjects {
 // is built from API discovery.
 //
 // TODO: static, can probably move to the Helm chart.
-func (r *DefaultRBACReconciler) desiredClusterRoles() []*rbacv1.ClusterRole {
+func (r *DefaultRBACStaticReconciler) desiredClusterRoles() []*rbacv1.ClusterRole {
 	allVerbs := []string{"*"}
 	readVerbs := []string{"get", "list", "watch"}
 
@@ -157,7 +157,7 @@ func desiredAutomationServiceAccount() *corev1.ServiceAccount {
 // default namespace.
 //
 // TODO: static, can probably move to the Helm chart.
-func (r *DefaultRBACReconciler) desiredAutomationBindings() ([]*rbacv1.ClusterRoleBinding, []*rbacv1.RoleBinding) {
+func (r *DefaultRBACStaticReconciler) desiredAutomationBindings() ([]*rbacv1.ClusterRoleBinding, []*rbacv1.RoleBinding) {
 	automationSA := []rbacv1.Subject{{
 		Kind: rbacv1.ServiceAccountKind, Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName,
 	}}
@@ -188,7 +188,7 @@ func (r *DefaultRBACReconciler) desiredAutomationBindings() ([]*rbacv1.ClusterRo
 //
 // TODO: only depends on the access groups and the provider, which are Helm
 // values, so this can probably move to the Helm chart.
-func (r *DefaultRBACReconciler) desiredAccessGroupBindings() ([]*rbacv1.ClusterRoleBinding, []*rbacv1.RoleBinding) {
+func (r *DefaultRBACStaticReconciler) desiredAccessGroupBindings() ([]*rbacv1.ClusterRoleBinding, []*rbacv1.RoleBinding) {
 	crbs := []*rbacv1.ClusterRoleBinding{
 		newClusterRoleBinding(pkgkey.WriteAllGSGroupClusterRoleBindingName(), pkgkey.ClusterAdminClusterRoleName, r.GSAdminSubjects),
 	}
