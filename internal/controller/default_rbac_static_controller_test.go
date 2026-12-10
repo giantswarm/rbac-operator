@@ -10,7 +10,6 @@ import (
 
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	security "github.com/giantswarm/organization-operator/api/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -21,11 +20,11 @@ import (
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
-	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
 var (
@@ -271,53 +270,67 @@ func checkCount(t *testing.T, what string, expected, received int) {
 	}
 }
 
-func TestDefaultRBACManagedPredicate(t *testing.T) {
-	managed := map[string]string{k8smetadata.ManagedBy: project.Name()}
-	p := defaultRBACManagedPredicate()
+func TestStaticObjectPredicate(t *testing.T) {
+	r, _ := newDefaultRBACStaticReconciler(t, "capa")
+	objs := r.staticObjects()
+	roleBindings := staticObjectPredicate[*rbacv1.RoleBinding](objs)
+	templates := staticObjectPredicate[*v1alpha1.RoleBindingTemplate](objs)
+
+	// The automation RoleBinding in default and the flux RoleBindingTemplate
+	// share a name.
+	name := pkgkey.WriteAllAutomationSARoleBindingName()
 
 	testCases := []struct {
-		name     string
-		obj      client.Object
-		expected bool
+		name      string
+		predicate predicate.Predicate
+		obj       client.Object
+		expected  bool
 	}{
 		{
-			name:     "managed object",
-			obj:      &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "x", Labels: managed}},
-			expected: true,
+			name:      "own RoleBinding",
+			predicate: roleBindings,
+			obj:       &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: pkgkey.DefaultNamespaceName}},
+			expected:  true,
 		},
 		{
-			name:     "unmanaged object",
-			obj:      &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "x"}},
-			expected: false,
+			name:      "RoleBinding with the same name in another namespace",
+			predicate: roleBindings,
+			obj:       &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "org-acme"}},
+			expected:  false,
 		},
 		{
-			name:     "built-in ClusterRole, handled by default_rbac",
-			obj:      &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName}},
-			expected: false,
+			name:      "own RoleBindingTemplate",
+			predicate: templates,
+			obj:       &v1alpha1.RoleBindingTemplate{ObjectMeta: metav1.ObjectMeta{Name: name}},
+			expected:  true,
 		},
 		{
-			name:     "managed ServiceAccount",
-			obj:      &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "default", Labels: managed}},
-			expected: true,
+			name:      "RoleBindingTemplate with the key of the RoleBinding",
+			predicate: templates,
+			obj:       &v1alpha1.RoleBindingTemplate{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: pkgkey.DefaultNamespaceName}},
+			expected:  false,
+		},
+		{
+			name:      "own ClusterRole without labels",
+			predicate: staticObjectPredicate[*rbacv1.ClusterRole](objs),
+			obj:       &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteSilencesPermissionsName}},
+			expected:  true,
+		},
+		{
+			name:      "built-in ClusterRole, handled by default_rbac",
+			predicate: staticObjectPredicate[*rbacv1.ClusterRole](objs),
+			obj:       &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName}},
+			expected:  false,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := p.Create(event.CreateEvent{Object: tc.obj}); got != tc.expected {
+			if got := tc.predicate.Create(event.CreateEvent{Object: tc.obj}); got != tc.expected {
 				t.Errorf("create: expected %v, got %v", tc.expected, got)
 			}
-			if got := p.Delete(event.DeleteEvent{Object: tc.obj}); got != tc.expected {
+			if got := tc.predicate.Delete(event.DeleteEvent{Object: tc.obj}); got != tc.expected {
 				t.Errorf("delete: expected %v, got %v", tc.expected, got)
 			}
 		})
 	}
-
-	t.Run("managed-by label removed", func(t *testing.T) {
-		old := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.DefaultReadAllPermissionsName, Labels: managed}}
-		updated := old.DeepCopy()
-		updated.Labels = nil
-		if !p.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated}) {
-			t.Error("expected removing the managed-by label to trigger a reconcile")
-		}
-	})
 }
