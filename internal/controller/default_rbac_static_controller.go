@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	corev1 "k8s.io/api/core/v1"
@@ -64,83 +65,70 @@ func enqueueDefaultRBAC() handler.EventHandler {
 }
 
 // Reconcile ignores the request and always reconciles all of the static
-// default RBAC.
+// default RBAC. Every object is tried, so one failing write does not keep the
+// others from being reconciled, and all failures are returned together.
 func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	logf.FromContext(ctx).Info("reconciling default RBAC")
 
-	return ctrl.Result{}, r.ensureObjects(ctx, r.desiredDefaultRBAC())
-}
-
-// ensureObjects tries every object, so one failing write does not keep the
-// others from being reconciled, and returns all failures together.
-func (r *DefaultRBACStaticReconciler) ensureObjects(ctx context.Context, objs defaultRBACObjects) error {
 	var errs []error
-	for _, cr := range objs.ClusterRoles {
-		errs = append(errs, ensureClusterRole(ctx, r.Client, cr))
+	for _, obj := range r.staticObjects() {
+		errs = append(errs, ensureObject(ctx, r.Client, obj))
 	}
-	for _, sa := range objs.ServiceAccounts {
-		errs = append(errs, ensureObject(ctx, r.Client, &corev1.ServiceAccount{}, sa, func(*corev1.ServiceAccount) {}))
-	}
-	for _, role := range objs.Roles {
-		errs = append(errs, ensureObject(ctx, r.Client, &rbacv1.Role{}, role, func(existing *rbacv1.Role) {
-			existing.Rules = role.Rules
-		}))
-	}
-	for _, crb := range objs.ClusterRoleBindings {
-		errs = append(errs, ensureObject(ctx, r.Client, &rbacv1.ClusterRoleBinding{}, crb, func(existing *rbacv1.ClusterRoleBinding) {
-			existing.Subjects = crb.Subjects
-			existing.RoleRef = crb.RoleRef
-		}))
-	}
-	for _, rb := range objs.RoleBindings {
-		errs = append(errs, ensureObject(ctx, r.Client, &rbacv1.RoleBinding{}, rb, func(existing *rbacv1.RoleBinding) {
-			existing.Subjects = rb.Subjects
-			existing.RoleRef = rb.RoleRef
-		}))
-	}
-	for _, rbt := range objs.RoleBindingTemplates {
-		errs = append(errs, ensureObject(ctx, r.Client, &v1alpha1.RoleBindingTemplate{}, rbt, func(existing *v1alpha1.RoleBindingTemplate) {
-			existing.Spec = rbt.Spec
-		}))
-	}
-	return errors.Join(errs...)
+	return ctrl.Result{}, errors.Join(errs...)
 }
 
-func ensureClusterRole(ctx context.Context, c client.Client, cr *rbacv1.ClusterRole) error {
-	return ensureObject(ctx, c, &rbacv1.ClusterRole{}, cr, func(existing *rbacv1.ClusterRole) {
-		existing.Rules = cr.Rules
-	})
-}
+// ensureObject creates desired, or updates the existing object to match it.
+// Labels and annotations of desired are added, others are left alone.
+func ensureObject(ctx context.Context, c client.Client, desired client.Object) error {
+	// existing starts empty, so the Get in CreateOrUpdate doesn't mix in
+	// fields of desired. setSpec copies everything but the metadata.
+	var existing client.Object
+	var setSpec func()
+	switch d := desired.(type) {
+	case *rbacv1.ClusterRole:
+		e := &rbacv1.ClusterRole{}
+		existing, setSpec = e, func() { e.Rules = d.Rules }
+	case *rbacv1.Role:
+		e := &rbacv1.Role{}
+		existing, setSpec = e, func() { e.Rules = d.Rules }
+	case *rbacv1.ClusterRoleBinding:
+		e := &rbacv1.ClusterRoleBinding{}
+		existing, setSpec = e, func() { e.Subjects, e.RoleRef = d.Subjects, d.RoleRef }
+	case *rbacv1.RoleBinding:
+		e := &rbacv1.RoleBinding{}
+		existing, setSpec = e, func() { e.Subjects, e.RoleRef = d.Subjects, d.RoleRef }
+	case *corev1.ServiceAccount:
+		existing, setSpec = &corev1.ServiceAccount{}, func() {}
+	case *v1alpha1.RoleBindingTemplate:
+		e := &v1alpha1.RoleBindingTemplate{}
+		existing, setSpec = e, func() { e.Spec = d.Spec }
+	default:
+		return fmt.Errorf("ensureObject does not support %T", desired)
+	}
 
-// ensureObject creates or updates obj to match desired. It sets the labels
-// and annotations of desired, leaving others alone, and calls setSpec for the
-// rest.
-func ensureObject[T client.Object](ctx context.Context, c client.Client, obj, desired T, setSpec func(T)) error {
-	obj.SetName(desired.GetName())
-	obj.SetNamespace(desired.GetNamespace())
-	_, err := ctrl.CreateOrUpdate(ctx, c, obj, func() error {
-		obj.SetLabels(mergeMaps(obj.GetLabels(), desired.GetLabels()))
-		obj.SetAnnotations(mergeMaps(obj.GetAnnotations(), desired.GetAnnotations()))
-		setSpec(obj)
+	merge := func(existing, desired map[string]string) map[string]string {
+		if len(desired) == 0 {
+			return existing
+		}
+		if existing == nil {
+			existing = map[string]string{}
+		}
+		maps.Copy(existing, desired)
+		return existing
+	}
+
+	existing.SetName(desired.GetName())
+	existing.SetNamespace(desired.GetNamespace())
+	_, err := ctrl.CreateOrUpdate(ctx, c, existing, func() error {
+		existing.SetLabels(merge(existing.GetLabels(), desired.GetLabels()))
+		existing.SetAnnotations(merge(existing.GetAnnotations(), desired.GetAnnotations()))
+		setSpec()
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("%T %s: %w", desired, client.ObjectKeyFromObject(desired), err)
 	}
 	return nil
-}
-
-func mergeMaps(existing, desired map[string]string) map[string]string {
-	if len(desired) == 0 {
-		return existing
-	}
-	if existing == nil {
-		existing = map[string]string{}
-	}
-	for k, v := range desired {
-		existing[k] = v
-	}
-	return existing
 }
 
 func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {

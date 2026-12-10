@@ -50,83 +50,40 @@ type DefaultRBACReconciler struct {
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterroles,verbs=get;list;watch;create;update;patch;escalate
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;delete
 
-// Reconcile ignores the request and always reconciles all of it. A failure in
-// one part does not keep the others from running.
+// builtinClusterRoles are Kubernetes built-in ClusterRoles that get labelled
+// so they show up in the UI.
+var builtinClusterRoles = []string{pkgkey.ClusterAdminClusterRoleName}
+
+// Reconcile ignores the request and always reconciles all of it. Every step
+// runs even if an earlier one failed, and all failures are returned together.
 func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	logf.FromContext(ctx).Info("reconciling read-all and built-in ClusterRoles")
+	var errs []error
 
-	err := errors.Join(
-		r.ensureReadAllClusterRole(ctx),
-		r.labelBuiltinClusterRoles(ctx),
-		r.deleteCustomerClusterAdminBinding(ctx),
-	)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{RequeueAfter: readAllResyncPeriod}, nil
-}
-
-// ensureReadAllClusterRole builds the read-all ClusterRole from server-discovered
-// resources, leaving out ConfigMaps and Secrets.
-func (r *DefaultRBACReconciler) ensureReadAllClusterRole(ctx context.Context) error {
-	// No fallback: a wildcard rule would grant read access to Secrets.
+	// read-all: read access to every resource type the API server serves.
+	// There is no fallback without discovery: a wildcard rule would include
+	// Secrets.
 	if r.DiscoveryClient == nil {
-		return fmt.Errorf("discovery client is required to build the %s ClusterRole", pkgkey.DefaultReadAllPermissionsName)
+		errs = append(errs, fmt.Errorf("discovery client is required to build the %s ClusterRole", pkgkey.DefaultReadAllPermissionsName))
+	} else if lists, err := r.DiscoveryClient.ServerPreferredResources(); err != nil {
+		errs = append(errs, fmt.Errorf("discovering resources for %s: %w", pkgkey.DefaultReadAllPermissionsName, err))
+	} else {
+		readAll := newClusterRole(pkgkey.DefaultReadAllPermissionsName,
+			"Grants read-only (get, list, watch) permissions to almost all resource types known on the management cluster, with exception of ConfigMap and Secret.",
+			true, readAllRules(lists)...)
+		errs = append(errs, ensureObject(ctx, r.Client, readAll))
 	}
 
-	lists, err := r.DiscoveryClient.ServerPreferredResources()
-	if err != nil {
-		return fmt.Errorf("discovering resources for %s: %w", pkgkey.DefaultReadAllPermissionsName, err)
-	}
-	var rules []rbacv1.PolicyRule
-	for _, list := range lists {
-		if len(list.APIResources) == 0 {
-			continue
-		}
-		gv, err := schema.ParseGroupVersion(list.GroupVersion)
-		if err != nil {
-			continue
-		}
-		for _, res := range list.APIResources {
-			if len(res.Verbs) == 0 {
-				continue
-			}
-			if res.Name == "configmaps" || res.Name == "secrets" {
-				continue
-			}
-			rules = append(rules, rbacv1.PolicyRule{
-				APIGroups: []string{gv.Group},
-				Resources: []string{res.Name},
-				Verbs:     []string{"get", "list", "watch"},
-			})
-		}
-	}
-	// Every write to read-all triggers another reconcile, so the rules must not
-	// change when only the discovery order does.
-	slices.SortFunc(rules, func(a, b rbacv1.PolicyRule) int {
-		return cmp.Or(cmp.Compare(a.APIGroups[0], b.APIGroups[0]), cmp.Compare(a.Resources[0], b.Resources[0]))
-	})
-	// ServerPreferredResources leaves out subresources, but customers need
-	// pods/log for pod logging.
-	rules = append(rules, rbacv1.PolicyRule{
-		APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get", "list"},
-	})
-
-	return ensureClusterRole(ctx, r.Client, newClusterRole(pkgkey.DefaultReadAllPermissionsName,
-		"Grants read-only (get, list, watch) permissions to almost all resource types known on the management cluster, with exception of ConfigMap and Secret.",
-		true, rules...))
-}
-
-// labelBuiltinClusterRoles adds display and managed-by labels to Kubernetes built-in ClusterRoles.
-// The list comes from service/controller/defaultnamespace/key/key.go DefaultClusterRolesToDisplayInUI().
-func (r *DefaultRBACReconciler) labelBuiltinClusterRoles(ctx context.Context) error {
-	for _, name := range defaultBuiltinClusterRoles() {
+	// Label the built-in ClusterRoles. Helm can't, since it doesn't own them.
+	for _, name := range builtinClusterRoles {
 		cr := &rbacv1.ClusterRole{}
-		if err := r.Get(ctx, client.ObjectKey{Name: name}, cr); apierrors.IsNotFound(err) {
+		err := r.Get(ctx, client.ObjectKey{Name: name}, cr)
+		if apierrors.IsNotFound(err) {
 			continue
-		} else if err != nil {
-			return err
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("getting ClusterRole %s: %w", name, err))
+			continue
 		}
 		if cr.Labels[k8smetadata.DisplayInUserInterface] == "true" && cr.Labels[k8smetadata.ManagedBy] == "Kubernetes" {
 			continue
@@ -137,33 +94,60 @@ func (r *DefaultRBACReconciler) labelBuiltinClusterRoles(ctx context.Context) er
 		cr.Labels[k8smetadata.DisplayInUserInterface] = "true"
 		cr.Labels[k8smetadata.ManagedBy] = "Kubernetes"
 		if err := r.Update(ctx, cr); err != nil {
-			return fmt.Errorf("labelling ClusterRole %s: %w", name, err)
+			errs = append(errs, fmt.Errorf("labelling ClusterRole %s: %w", name, err))
 		}
 	}
-	return nil
-}
 
-// defaultBuiltinClusterRoles returns the list from service/controller/defaultnamespace/key/key.go
-// DefaultClusterRolesToDisplayInUI(). That function returns ["cluster-admin"].
-func defaultBuiltinClusterRoles() []string {
-	return []string{"cluster-admin"}
-}
-
-// deleteCustomerClusterAdminBinding deletes the ClusterRoleBinding that gave
-// customer admin groups cluster-admin on the whole management cluster. Earlier
-// releases created it.
-//
-// TODO: remove once all installations run a release that deleted it.
-func (r *DefaultRBACReconciler) deleteCustomerClusterAdminBinding(ctx context.Context) error {
-	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}}
-	if err := r.Delete(ctx, crb); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("deleting ClusterRoleBinding %s: %w", crb.Name, err)
+	// Delete the ClusterRoleBinding of earlier releases that gave customer
+	// admin groups cluster-admin on the whole management cluster.
+	//
+	// TODO: remove once all installations run a release that deleted it.
+	staleBinding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}}
+	if err := r.Delete(ctx, staleBinding); client.IgnoreNotFound(err) != nil {
+		errs = append(errs, fmt.Errorf("deleting ClusterRoleBinding %s: %w", staleBinding.Name, err))
 	}
-	return nil
+
+	if err := errors.Join(errs...); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return ctrl.Result{RequeueAfter: readAllResyncPeriod}, nil
+}
+
+// readAllRules turns the discovered resources into read-only rules, leaving
+// out ConfigMaps and Secrets. The rules are sorted: every write to read-all
+// triggers another reconcile, so they must not change when only the
+// discovery order does.
+func readAllRules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
+	var rules []rbacv1.PolicyRule
+	for _, list := range lists {
+		gv, err := schema.ParseGroupVersion(list.GroupVersion)
+		if err != nil {
+			continue
+		}
+		for _, res := range list.APIResources {
+			if len(res.Verbs) == 0 || res.Name == "configmaps" || res.Name == "secrets" {
+				continue
+			}
+			rules = append(rules, rbacv1.PolicyRule{
+				APIGroups: []string{gv.Group},
+				Resources: []string{res.Name},
+				Verbs:     []string{"get", "list", "watch"},
+			})
+		}
+	}
+	slices.SortFunc(rules, func(a, b rbacv1.PolicyRule) int {
+		return cmp.Or(cmp.Compare(a.APIGroups[0], b.APIGroups[0]), cmp.Compare(a.Resources[0], b.Resources[0]))
+	})
+	// ServerPreferredResources leaves out subresources, but customers need
+	// pods/log for pod logging.
+	return append(rules, rbacv1.PolicyRule{
+		APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get", "list"},
+	})
 }
 
 func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	clusterRoles := builder.WithPredicates(namePredicate(append(defaultBuiltinClusterRoles(), pkgkey.DefaultReadAllPermissionsName)...))
+	clusterRoles := builder.WithPredicates(namePredicate(append([]string{pkgkey.DefaultReadAllPermissionsName}, builtinClusterRoles...)...))
 	clusterRoleBindings := builder.WithPredicates(namePredicate(pkgkey.WriteAllCustomerGroupClusterRoleBindingName()))
 
 	// The initial list of each watch triggers the first reconcile at startup.
