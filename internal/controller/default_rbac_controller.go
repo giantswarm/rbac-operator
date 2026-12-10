@@ -14,12 +14,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
 	"github.com/giantswarm/rbac-operator/pkg/project"
@@ -160,6 +163,12 @@ func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	clusterRoles := builder.WithPredicates(namePredicate(append([]string{pkgkey.DefaultReadAllPermissionsName}, builtinClusterRoles...)...))
 	clusterRoleBindings := builder.WithPredicates(namePredicate(pkgkey.WriteAllCustomerGroupClusterRoleBindingName()))
 
+	// Every watch maps to the same request, so the work queue holds at most
+	// one item.
+	enqueue := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "default-rbac"}}}
+	})
+
 	// The initial list of each watch triggers the first reconcile at startup.
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("default_rbac").
@@ -167,10 +176,10 @@ func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// aren't in the scheme. Updates are watched too, a new CRD is only in
 		// discovery once it is Established, and a new aggregated API once its
 		// APIService is Available. Both are status updates.
-		WatchesMetadata(partialObjectMetadata("apiextensions.k8s.io/v1", "CustomResourceDefinition"), enqueueDefaultRBAC()).
-		WatchesMetadata(partialObjectMetadata("apiregistration.k8s.io/v1", "APIService"), enqueueDefaultRBAC()).
-		Watches(&rbacv1.ClusterRole{}, enqueueDefaultRBAC(), clusterRoles).
-		Watches(&rbacv1.ClusterRoleBinding{}, enqueueDefaultRBAC(), clusterRoleBindings).
+		WatchesMetadata(partialObjectMetadata("apiextensions.k8s.io/v1", "CustomResourceDefinition"), enqueue).
+		WatchesMetadata(partialObjectMetadata("apiregistration.k8s.io/v1", "APIService"), enqueue).
+		Watches(&rbacv1.ClusterRole{}, enqueue, clusterRoles).
+		Watches(&rbacv1.ClusterRoleBinding{}, enqueue, clusterRoleBindings).
 		Complete(r)
 }
 
