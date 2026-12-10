@@ -6,22 +6,21 @@ import (
 	"fmt"
 	"maps"
 
-	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
-	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
 // DefaultRBACStaticReconciler manages the static default RBAC the operator
@@ -133,31 +132,35 @@ func ensureObject(ctx context.Context, c client.Client, desired client.Object) e
 
 func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	enqueue := enqueueDefaultRBAC()
-	managed := builder.WithPredicates(defaultRBACManagedPredicate())
+	objs := r.staticObjects()
 
-	// The initial list of each watch triggers the first reconcile at startup.
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("default_rbac_static").
-		Watches(&rbacv1.ClusterRole{}, enqueue, managed).
-		Watches(&rbacv1.ClusterRoleBinding{}, enqueue, managed).
-		Watches(&rbacv1.Role{}, enqueue, managed).
-		Watches(&rbacv1.RoleBinding{}, enqueue, managed).
-		Watches(&corev1.ServiceAccount{}, enqueue, managed).
-		Watches(&v1alpha1.RoleBindingTemplate{}, enqueue, managed).
+		// Reconcile once at startup, so a fresh cluster without any of the
+		// objects still gets them: the watches below only see existing ones.
+		WatchesRawSource(source.Func(func(_ context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+			q.Add(defaultRBACRequest)
+			return nil
+		})).
+		Watches(&rbacv1.ClusterRole{}, enqueue, builder.WithPredicates(staticObjectPredicate[*rbacv1.ClusterRole](objs))).
+		Watches(&rbacv1.ClusterRoleBinding{}, enqueue, builder.WithPredicates(staticObjectPredicate[*rbacv1.ClusterRoleBinding](objs))).
+		Watches(&rbacv1.Role{}, enqueue, builder.WithPredicates(staticObjectPredicate[*rbacv1.Role](objs))).
+		Watches(&rbacv1.RoleBinding{}, enqueue, builder.WithPredicates(staticObjectPredicate[*rbacv1.RoleBinding](objs))).
+		Watches(&corev1.ServiceAccount{}, enqueue, builder.WithPredicates(staticObjectPredicate[*corev1.ServiceAccount](objs))).
+		Watches(&v1alpha1.RoleBindingTemplate{}, enqueue, builder.WithPredicates(staticObjectPredicate[*v1alpha1.RoleBindingTemplate](objs))).
 		Complete(r)
 }
 
-// defaultRBACManagedPredicate matches objects managed by this operator. An
-// update matches when either the old or the new object does, so removing the
-// managed-by label still triggers a reconcile that puts it back.
-func defaultRBACManagedPredicate() predicate.Predicate {
-	matches := func(obj client.Object) bool {
-		return obj.GetLabels()[k8smetadata.ManagedBy] == project.Name()
+// staticObjectPredicate matches the objects of type T in objs by namespace
+// and name. It ignores labels, so removing one still triggers a reconcile.
+func staticObjectPredicate[T client.Object](objs []client.Object) predicate.Predicate {
+	keys := map[client.ObjectKey]bool{}
+	for _, obj := range objs {
+		if _, ok := obj.(T); ok {
+			keys[client.ObjectKeyFromObject(obj)] = true
+		}
 	}
-	return predicate.Funcs{
-		CreateFunc:  func(e event.CreateEvent) bool { return matches(e.Object) },
-		DeleteFunc:  func(e event.DeleteEvent) bool { return matches(e.Object) },
-		UpdateFunc:  func(e event.UpdateEvent) bool { return matches(e.ObjectOld) || matches(e.ObjectNew) },
-		GenericFunc: func(e event.GenericEvent) bool { return matches(e.Object) },
-	}
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return keys[client.ObjectKeyFromObject(obj)]
+	})
 }
