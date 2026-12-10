@@ -55,16 +55,6 @@ type DefaultRBACStaticReconciler struct {
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=rolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="auth.giantswarm.io",resources=rolebindingtemplates,verbs=get;list;watch;create;update;patch
 
-// defaultRBACRequest is the only request the default RBAC controllers handle:
-// every watch maps to it, so each work queue holds at most one item.
-var defaultRBACRequest = ctrl.Request{NamespacedName: types.NamespacedName{Name: "default-rbac"}}
-
-func enqueueDefaultRBAC() handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
-		return []reconcile.Request{defaultRBACRequest}
-	})
-}
-
 // Reconcile ignores the request and always reconciles all of the static
 // default RBAC. Every object is tried, so one failing write does not keep the
 // others from being reconciled, and all failures are returned together.
@@ -72,7 +62,7 @@ func enqueueDefaultRBAC() handler.EventHandler {
 // Each loop creates the object, or updates the fields the operator sets.
 // applyMetadata sets the labels and annotations.
 func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	logf.FromContext(ctx).Info("reconciling default RBAC")
+	logf.FromContext(ctx).Info("reconciling default RBAC static objects")
 
 	objs := r.staticRBACObjects()
 	var errs []error
@@ -153,8 +143,25 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 	return ctrl.Result{}, errors.Join(errs...)
 }
 
+// applyMetadata adds the managed-by label and the labels and annotations of
+// desired to obj. Labels and annotations set by others are left alone.
+func applyMetadata(obj *metav1.ObjectMeta, desired metav1.ObjectMeta) {
+	metav1.SetMetaDataLabel(obj, k8smetadata.ManagedBy, project.Name())
+	for k, v := range desired.Labels {
+		metav1.SetMetaDataLabel(obj, k, v)
+	}
+	for k, v := range desired.Annotations {
+		metav1.SetMetaDataAnnotation(obj, k, v)
+	}
+}
+
 func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	enqueue := enqueueDefaultRBAC()
+	// Every watch maps to the same request, so the work queue holds at most
+	// one item.
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "default-rbac-static"}}
+	enqueue := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+		return []reconcile.Request{req}
+	})
 	objs := r.staticRBACObjects()
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -162,7 +169,7 @@ func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Reconcile once at startup, so a fresh cluster without any of the
 		// objects still gets them: the watches below only see existing ones.
 		WatchesRawSource(source.Func(func(_ context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
-			q.Add(defaultRBACRequest)
+			q.Add(req)
 			return nil
 		})).
 		Watches(&rbacv1.ClusterRole{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.clusterRoles))).
@@ -174,8 +181,7 @@ func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// objectKeyPredicate matches the given objects by namespace and name. It
-// ignores labels, so removing one still triggers a reconcile.
+// objectKeyPredicate matches the given objects by namespace and name.
 func objectKeyPredicate[T client.Object](objs []T) predicate.Predicate {
 	keys := map[client.ObjectKey]bool{}
 	for _, obj := range objs {
@@ -184,16 +190,4 @@ func objectKeyPredicate[T client.Object](objs []T) predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return keys[client.ObjectKeyFromObject(obj)]
 	})
-}
-
-// applyMetadata adds the managed-by label and the labels and annotations of
-// desired to obj. Labels and annotations set by others are left alone.
-func applyMetadata(obj *metav1.ObjectMeta, desired metav1.ObjectMeta) {
-	metav1.SetMetaDataLabel(obj, k8smetadata.ManagedBy, project.Name())
-	for k, v := range desired.Labels {
-		metav1.SetMetaDataLabel(obj, k, v)
-	}
-	for k, v := range desired.Annotations {
-		metav1.SetMetaDataAnnotation(obj, k, v)
-	}
 }
