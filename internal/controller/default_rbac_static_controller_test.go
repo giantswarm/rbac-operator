@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
+	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
 var (
@@ -270,11 +272,11 @@ func checkCount(t *testing.T, what string, expected, received int) {
 	}
 }
 
-func TestStaticObjectPredicate(t *testing.T) {
+func TestObjectKeyPredicate(t *testing.T) {
 	r, _ := newDefaultRBACStaticReconciler(t, "capa")
 	objs := r.staticObjects()
-	roleBindings := staticObjectPredicate[*rbacv1.RoleBinding](objs)
-	templates := staticObjectPredicate[*v1alpha1.RoleBindingTemplate](objs)
+	roleBindings := objectKeyPredicate(objs.roleBindings)
+	templates := objectKeyPredicate(objs.roleBindingTemplates)
 
 	// The automation RoleBinding in default and the flux RoleBindingTemplate
 	// share a name.
@@ -312,13 +314,13 @@ func TestStaticObjectPredicate(t *testing.T) {
 		},
 		{
 			name:      "own ClusterRole without labels",
-			predicate: staticObjectPredicate[*rbacv1.ClusterRole](objs),
+			predicate: objectKeyPredicate(objs.clusterRoles),
 			obj:       &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteSilencesPermissionsName}},
 			expected:  true,
 		},
 		{
 			name:      "built-in ClusterRole, handled by default_rbac",
-			predicate: staticObjectPredicate[*rbacv1.ClusterRole](objs),
+			predicate: objectKeyPredicate(objs.clusterRoles),
 			obj:       &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName}},
 			expected:  false,
 		},
@@ -332,5 +334,47 @@ func TestStaticObjectPredicate(t *testing.T) {
 				t.Errorf("delete: expected %v, got %v", tc.expected, got)
 			}
 		})
+	}
+}
+
+// Reconcile reverts what the operator sets, and keeps labels and annotations
+// added by others.
+func TestDefaultRBACStaticReconciler_KeepsForeignMetadataAndRevertsDrift(t *testing.T) {
+	name := pkgkey.WriteSilencesAutomationSARoleBindingName()
+	automationSA := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName}}
+	existing := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        name,
+			Labels:      map[string]string{"other": "label", k8smetadata.ManagedBy: "someone-else"},
+			Annotations: map[string]string{"other": "annotation"},
+		},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.WriteSilencesPermissionsName},
+		Subjects: append(slices.Clone(automationSA), dnsCustomerAdmins...),
+	}
+	r, c := newDefaultRBACStaticReconciler(t, "capa", existing)
+	reconcileDefaultRBACStatic(t, r)
+
+	got := &rbacv1.ClusterRoleBinding{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: name}, got); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"other": "label", k8smetadata.ManagedBy: project.Name()}; !maps.Equal(got.Labels, want) {
+		t.Errorf("labels: expected %v, got %v", want, got.Labels)
+	}
+	if want := map[string]string{"other": "annotation"}; !maps.Equal(got.Annotations, want) {
+		t.Errorf("annotations: expected %v, got %v", want, got.Annotations)
+	}
+	if !slices.Equal(got.Subjects, automationSA) {
+		t.Errorf("subjects: expected %v, got %v", automationSA, got.Subjects)
+	}
+
+	// A second reconcile finds nothing to change.
+	rv := got.ResourceVersion
+	reconcileDefaultRBACStatic(t, r)
+	if err := c.Get(context.Background(), client.ObjectKey{Name: name}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ResourceVersion != rv {
+		t.Error("expected no write when nothing changed")
 	}
 }

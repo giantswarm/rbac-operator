@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/giantswarm/k8smetadata/pkg/annotation"
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
+	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
 // readAllResyncPeriod is how often read-all is rebuilt. Discovery can't be
@@ -68,10 +70,18 @@ func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (
 	} else if lists, err := r.DiscoveryClient.ServerPreferredResources(); err != nil {
 		errs = append(errs, fmt.Errorf("discovering resources for %s: %w", pkgkey.DefaultReadAllPermissionsName, err))
 	} else {
-		readAll := newClusterRole(pkgkey.DefaultReadAllPermissionsName,
-			"Grants read-only (get, list, watch) permissions to almost all resource types known on the management cluster, with exception of ConfigMap and Secret.",
-			true, readAllRules(lists)...)
-		errs = append(errs, ensureObject(ctx, r.Client, readAll))
+		readAll := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.DefaultReadAllPermissionsName}}
+		_, err := ctrl.CreateOrUpdate(ctx, r.Client, readAll, func() error {
+			metav1.SetMetaDataLabel(&readAll.ObjectMeta, k8smetadata.ManagedBy, project.Name())
+			metav1.SetMetaDataLabel(&readAll.ObjectMeta, k8smetadata.DisplayInUserInterface, "true")
+			metav1.SetMetaDataAnnotation(&readAll.ObjectMeta, annotation.Notes,
+				"Grants read-only (get, list, watch) permissions to almost all resource types known on the management cluster, with exception of ConfigMap and Secret.")
+			readAll.Rules = readAllRules(lists)
+			return nil
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("ClusterRole %s: %w", readAll.Name, err))
+		}
 	}
 
 	// Label the built-in ClusterRoles. Helm can't, since it doesn't own them.
