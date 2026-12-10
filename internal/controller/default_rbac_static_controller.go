@@ -74,7 +74,7 @@ func enqueueDefaultRBAC() handler.EventHandler {
 func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	logf.FromContext(ctx).Info("reconciling default RBAC")
 
-	objs := r.staticObjects()
+	objs := r.staticRBACObjects()
 	var errs []error
 
 	for _, desired := range objs.clusterRoles {
@@ -155,7 +155,7 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 
 func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	enqueue := enqueueDefaultRBAC()
-	objs := r.staticObjects()
+	objs := r.staticRBACObjects()
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("default_rbac_static").

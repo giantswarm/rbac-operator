@@ -13,8 +13,8 @@ import (
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
 )
 
-// staticRBAC holds the static default RBAC, one slice per type.
-type staticRBAC struct {
+// staticRBACSet holds the static default RBAC, one slice per type.
+type staticRBACSet struct {
 	clusterRoles         []*rbacv1.ClusterRole
 	roles                []*rbacv1.Role
 	serviceAccounts      []*corev1.ServiceAccount
@@ -23,18 +23,14 @@ type staticRBAC struct {
 	roleBindingTemplates []*v1alpha1.RoleBindingTemplate
 }
 
-// staticObjects returns the static part of the default RBAC: objects that
+// staticRBACObjects returns the static part of the default RBAC: objects that
 // only depend on the operator's configuration, which comes from Helm values.
 // read-all is not part of it, since it is built from API discovery.
 // Reconcile adds the managed-by label to all of them.
 //
 // TODO: all of these can probably be templates in the Helm chart instead.
 // The operator would then only keep DefaultRBACReconciler.
-func (r *DefaultRBACStaticReconciler) staticObjects() staticRBAC {
-	automationSA := []rbacv1.Subject{{
-		Kind: rbacv1.ServiceAccountKind, Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName,
-	}}
-
+func (r *DefaultRBACStaticReconciler) staticRBACObjects() staticRBACSet {
 	// Global ClusterRoles.
 	clusterRoles := []*rbacv1.ClusterRole{
 		{
@@ -116,8 +112,7 @@ func (r *DefaultRBACStaticReconciler) staticObjects() staticRBAC {
 				{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get", "list", "watch"}},
 			},
 		},
-		// Bound to the automation ServiceAccount of every org namespace by
-		// OrgNamespaceReconciler.
+		// Bound to the automation ServiceAccount of every org namespace by OrgNamespaceReconciler.
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:   pkgkey.ClusterAppChartLookupsPermissionsName,
@@ -183,30 +178,33 @@ func (r *DefaultRBACStaticReconciler) staticObjects() staticRBAC {
 	serviceAccounts := []*corev1.ServiceAccount{
 		{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName}},
 	}
+	automationSASubject := []rbacv1.Subject{{
+		Kind: rbacv1.ServiceAccountKind, Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName,
+	}}
 	clusterRoleBindings := []*rbacv1.ClusterRoleBinding{
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ReadAllAutomationSAClusterRoleBindingName()},
-			Subjects:   automationSA,
+			Subjects:   automationSASubject,
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.DefaultReadAllPermissionsName},
 		},
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteOrganizationsAutomationSARoleBindingName()},
-			Subjects:   automationSA,
+			Subjects:   automationSASubject,
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.WriteOrganizationsPermissionsName},
 		},
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteClientCertsAutomationSARoleBindingName()},
-			Subjects:   automationSA,
+			Subjects:   automationSASubject,
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.WriteClientCertsPermissionsName},
 		},
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteSilencesAutomationSARoleBindingName()},
-			Subjects:   automationSA,
+			Subjects:   automationSASubject,
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.WriteSilencesPermissionsName},
 		},
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WritePolicyExceptionsAutomationSARoleBindingName()},
-			Subjects:   automationSA,
+			Subjects:   automationSASubject,
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.WritePolicyExceptionsPermissionsName},
 		},
 		// Giant Swarm admins get cluster-admin.
@@ -219,7 +217,7 @@ func (r *DefaultRBACStaticReconciler) staticObjects() staticRBAC {
 	roleBindings := []*rbacv1.RoleBinding{
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllAutomationSARoleBindingName(), Namespace: pkgkey.DefaultNamespaceName},
-			Subjects:   automationSA,
+			Subjects:   automationSASubject,
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.ClusterAdminClusterRoleName},
 		},
 	}
@@ -283,7 +281,7 @@ func (r *DefaultRBACStaticReconciler) staticObjects() staticRBAC {
 		})
 		clusterRoleBindings = append(clusterRoleBindings, &rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAWSClusterRoleIdentityAutomationSARoleBindingName()},
-			Subjects:   automationSA,
+			Subjects:   automationSASubject,
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.WriteAWSClusterRoleIdentityPermissionsName},
 		})
 	}
@@ -317,7 +315,7 @@ func (r *DefaultRBACStaticReconciler) staticObjects() staticRBAC {
 		}
 	}
 
-	return staticRBAC{
+	return staticRBACSet{
 		clusterRoles:         clusterRoles,
 		roles:                roles,
 		serviceAccounts:      serviceAccounts,

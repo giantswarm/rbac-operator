@@ -274,7 +274,7 @@ func checkCount(t *testing.T, what string, expected, received int) {
 
 func TestObjectKeyPredicate(t *testing.T) {
 	r, _ := newDefaultRBACStaticReconciler(t, "capa")
-	objs := r.staticObjects()
+	objs := r.staticRBACObjects()
 	roleBindings := objectKeyPredicate(objs.roleBindings)
 	templates := objectKeyPredicate(objs.roleBindingTemplates)
 
