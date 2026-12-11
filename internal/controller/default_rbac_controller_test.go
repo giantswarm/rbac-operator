@@ -134,6 +134,19 @@ func TestDefaultRBACReconciler_RemovesCustomerClusterAdminBinding(t *testing.T) 
 	}
 }
 
+// Without the stale binding, no Delete is sent to the API server.
+func TestDefaultRBACReconciler_SkipsDeleteWithoutStaleBinding(t *testing.T) {
+	r, c := newDefaultRBACReconciler(t)
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			t.Errorf("unexpected Delete of %T %s", obj, obj.GetName())
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+
+	reconcileDefaultRBAC(t, r)
+}
+
 // A failing part must not keep the others from running.
 func TestDefaultRBACReconciler_ContinuesAfterFailedPart(t *testing.T) {
 	ctx := context.Background()
