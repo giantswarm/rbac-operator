@@ -297,6 +297,38 @@ func TestOrgNamespaceReconciler_AutomationClusterRoleBindings(t *testing.T) {
 	}
 }
 
+// Ported from service/controller/rbac/resource/automation/create_test.go.
+func TestOrgNamespaceReconciler_WriteKyvernoGeneratedExternalSecrets(t *testing.T) {
+	name := pkgkey.WriteKyvernoGeneratedESOResourcesPermissionsName
+	expectedRoleRef := roleRef("ClusterRole", name)
+	expectedSubjects := []rbacv1.Subject{{Kind: "ServiceAccount", Name: "kyverno-background-controller", Namespace: "kyverno"}}
+
+	testCases := []struct {
+		name     string
+		existing []client.Object
+	}{
+		{
+			name: "creates the RoleBinding",
+		},
+		{
+			name:     "corrects drifted subjects",
+			existing: []client.Object{inputRoleBinding("org-customer", name, expectedRoleRef, automationSubject("org-customer"))},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, c := newOrgNamespaceReconciler(t, nil, append([]client.Object{orgNamespace("customer")}, tc.existing...)...)
+
+			reconcileNamespace(t, r, "org-customer")
+
+			rb := checkRoleBinding(t, c, name, "org-customer", expectedRoleRef, expectedSubjects)
+			checkManagedAndControlledBy(t, rb, "org-customer")
+			checkNotFound(t, c, &rbacv1.ClusterRoleBinding{}, name, "")
+		})
+	}
+}
+
 // Ported from service/controller/rbac/resource/namespaceauth/create_test.go,
 // plus cases for configurations without customer admin groups and for legacy
 // customer namespaces.
