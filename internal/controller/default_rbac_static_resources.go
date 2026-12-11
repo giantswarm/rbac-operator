@@ -13,12 +13,13 @@ import (
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
 )
 
-// staticRBACSet holds the static default RBAC, one slice per type.
+// staticRBACSet holds the static default RBAC, one slice per type, in the
+// order Helm installs them. Reconcile follows it.
 type staticRBACSet struct {
-	clusterRoles         []*rbacv1.ClusterRole
-	roles                []*rbacv1.Role
 	serviceAccounts      []*corev1.ServiceAccount
+	clusterRoles         []*rbacv1.ClusterRole
 	clusterRoleBindings  []*rbacv1.ClusterRoleBinding
+	roles                []*rbacv1.Role
 	roleBindings         []*rbacv1.RoleBinding
 	roleBindingTemplates []*v1alpha1.RoleBindingTemplate
 }
@@ -30,6 +31,15 @@ type staticRBACSet struct {
 // NOTE: all of these can probably be templates in the Helm chart instead.
 // The operator would then only keep DefaultRBACReconciler.
 func (r *DefaultRBACStaticReconciler) staticRBACObjects() staticRBACSet {
+	// The automation ServiceAccount in the default namespace, bound to the
+	// global ClusterRoles and to cluster-admin in the default namespace.
+	serviceAccounts := []*corev1.ServiceAccount{
+		{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName}},
+	}
+	automationSASubject := []rbacv1.Subject{{
+		Kind: rbacv1.ServiceAccountKind, Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName,
+	}}
+
 	// Global ClusterRoles.
 	clusterRoles := []*rbacv1.ClusterRole{
 		{
@@ -156,30 +166,6 @@ func (r *DefaultRBACStaticReconciler) staticRBACObjects() staticRBACSet {
 		},
 	}
 
-	// Access to the catalogs in the default namespace.
-	roles := []*rbacv1.Role{
-		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        pkgkey.ReadDefaultCatalogsRole,
-				Namespace:   pkgkey.DefaultNamespaceName,
-				Labels:      map[string]string{k8smetadata.DisplayInUserInterface: "false"},
-				Annotations: map[string]string{annotation.Notes: "Grants permissions needed for fetching Catalog and AppCatalogEntry CRs in the default namespace. Will be granted automatically to any subject bound to an Organization namespace."},
-			},
-			Rules: []rbacv1.PolicyRule{
-				{APIGroups: []string{"application.giantswarm.io"}, Resources: []string{"catalogs"}, Verbs: []string{"get", "list", "watch"}},
-				{APIGroups: []string{"application.giantswarm.io"}, Resources: []string{"appcatalogentries"}, Verbs: []string{"get", "list", "watch"}},
-			},
-		},
-	}
-
-	// The automation ServiceAccount in the default namespace, bound to the
-	// global ClusterRoles and to cluster-admin in the default namespace.
-	serviceAccounts := []*corev1.ServiceAccount{
-		{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName}},
-	}
-	automationSASubject := []rbacv1.Subject{{
-		Kind: rbacv1.ServiceAccountKind, Name: pkgkey.AutomationServiceAccountName, Namespace: pkgkey.DefaultNamespaceName,
-	}}
 	clusterRoleBindings := []*rbacv1.ClusterRoleBinding{
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ReadAllAutomationSAClusterRoleBindingName()},
@@ -213,6 +199,23 @@ func (r *DefaultRBACStaticReconciler) staticRBACObjects() staticRBACSet {
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.ClusterAdminClusterRoleName},
 		},
 	}
+
+	// Access to the catalogs in the default namespace.
+	roles := []*rbacv1.Role{
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        pkgkey.ReadDefaultCatalogsRole,
+				Namespace:   pkgkey.DefaultNamespaceName,
+				Labels:      map[string]string{k8smetadata.DisplayInUserInterface: "false"},
+				Annotations: map[string]string{annotation.Notes: "Grants permissions needed for fetching Catalog and AppCatalogEntry CRs in the default namespace. Will be granted automatically to any subject bound to an Organization namespace."},
+			},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{"application.giantswarm.io"}, Resources: []string{"catalogs"}, Verbs: []string{"get", "list", "watch"}},
+				{APIGroups: []string{"application.giantswarm.io"}, Resources: []string{"appcatalogentries"}, Verbs: []string{"get", "list", "watch"}},
+			},
+		},
+	}
+
 	roleBindings := []*rbacv1.RoleBinding{
 		{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllAutomationSARoleBindingName(), Namespace: pkgkey.DefaultNamespaceName},
@@ -315,10 +318,10 @@ func (r *DefaultRBACStaticReconciler) staticRBACObjects() staticRBACSet {
 	}
 
 	return staticRBACSet{
-		clusterRoles:         clusterRoles,
-		roles:                roles,
 		serviceAccounts:      serviceAccounts,
+		clusterRoles:         clusterRoles,
 		clusterRoleBindings:  clusterRoleBindings,
+		roles:                roles,
 		roleBindings:         roleBindings,
 		roleBindingTemplates: roleBindingTemplates,
 	}

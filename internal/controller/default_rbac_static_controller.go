@@ -54,6 +54,17 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 	objs := r.staticRBACObjects()
 	var errs []error
 
+	for _, desired := range objs.serviceAccounts {
+		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
+		_, err := ctrl.CreateOrUpdate(ctx, r.Client, sa, func() error {
+			applyMetadata(&sa.ObjectMeta, desired.ObjectMeta)
+			return nil
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("ServiceAccount %s/%s: %w", desired.Namespace, desired.Name, err))
+		}
+	}
+
 	for _, desired := range objs.clusterRoles {
 		cr := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: desired.Name}}
 		_, err := ctrl.CreateOrUpdate(ctx, r.Client, cr, func() error {
@@ -63,29 +74,6 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("ClusterRole %s: %w", desired.Name, err))
-		}
-	}
-
-	for _, desired := range objs.roles {
-		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
-		_, err := ctrl.CreateOrUpdate(ctx, r.Client, role, func() error {
-			applyMetadata(&role.ObjectMeta, desired.ObjectMeta)
-			role.Rules = desired.Rules
-			return nil
-		})
-		if err != nil {
-			errs = append(errs, fmt.Errorf("Role %s/%s: %w", desired.Namespace, desired.Name, err))
-		}
-	}
-
-	for _, desired := range objs.serviceAccounts {
-		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
-		_, err := ctrl.CreateOrUpdate(ctx, r.Client, sa, func() error {
-			applyMetadata(&sa.ObjectMeta, desired.ObjectMeta)
-			return nil
-		})
-		if err != nil {
-			errs = append(errs, fmt.Errorf("ServiceAccount %s/%s: %w", desired.Namespace, desired.Name, err))
 		}
 	}
 
@@ -99,6 +87,18 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("ClusterRoleBinding %s: %w", desired.Name, err))
+		}
+	}
+
+	for _, desired := range objs.roles {
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
+		_, err := ctrl.CreateOrUpdate(ctx, r.Client, role, func() error {
+			applyMetadata(&role.ObjectMeta, desired.ObjectMeta)
+			role.Rules = desired.Rules
+			return nil
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("Role %s/%s: %w", desired.Namespace, desired.Name, err))
 		}
 	}
 
@@ -146,10 +146,10 @@ func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			q.Add(req)
 			return nil
 		})).
-		Watches(&rbacv1.ClusterRole{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.clusterRoles))).
-		Watches(&rbacv1.Role{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.roles))).
 		Watches(&corev1.ServiceAccount{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.serviceAccounts))).
+		Watches(&rbacv1.ClusterRole{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.clusterRoles))).
 		Watches(&rbacv1.ClusterRoleBinding{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.clusterRoleBindings))).
+		Watches(&rbacv1.Role{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.roles))).
 		Watches(&rbacv1.RoleBinding{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.roleBindings))).
 		Watches(&v1alpha1.RoleBindingTemplate{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.roleBindingTemplates))).
 		Complete(r)
