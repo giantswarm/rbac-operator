@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,12 +16,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
-	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
 // DefaultRBACStaticReconciler manages the static default RBAC the operator
@@ -143,18 +140,6 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 	return ctrl.Result{}, errors.Join(errs...)
 }
 
-// applyMetadata adds the managed-by label and the labels and annotations of
-// desired to obj. Labels and annotations set by others are left alone.
-func applyMetadata(obj *metav1.ObjectMeta, desired metav1.ObjectMeta) {
-	metav1.SetMetaDataLabel(obj, k8smetadata.ManagedBy, project.Name())
-	for k, v := range desired.Labels {
-		metav1.SetMetaDataLabel(obj, k, v)
-	}
-	for k, v := range desired.Annotations {
-		metav1.SetMetaDataAnnotation(obj, k, v)
-	}
-}
-
 func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Every watch maps to the same request, so the work queue holds at most
 	// one item.
@@ -179,15 +164,4 @@ func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&rbacv1.RoleBinding{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.roleBindings))).
 		Watches(&v1alpha1.RoleBindingTemplate{}, enqueue, builder.WithPredicates(objectKeyPredicate(objs.roleBindingTemplates))).
 		Complete(r)
-}
-
-// objectKeyPredicate matches the given objects by namespace and name.
-func objectKeyPredicate[T client.Object](objs []T) predicate.Predicate {
-	keys := map[client.ObjectKey]bool{}
-	for _, obj := range objs {
-		keys[client.ObjectKeyFromObject(obj)] = true
-	}
-	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return keys[client.ObjectKeyFromObject(obj)]
-	})
 }
