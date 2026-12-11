@@ -41,8 +41,9 @@ const readAllResyncPeriod = 5 * time.Minute
 //   - deleting the write-all-customer-group ClusterRoleBinding of earlier
 //     releases.
 //
-// It watches CRDs and APIServices, and the few objects it touches by name, and
-// reconciles every readAllResyncPeriod. The static default RBAC is handled by
+// It watches CRDs and APIServices, and read-all and cluster-admin, and
+// reconciles every readAllResyncPeriod. The stale binding is not watched: every
+// reconcile deletes it again. The static default RBAC is handled by
 // DefaultRBACStaticReconciler.
 type DefaultRBACReconciler struct {
 	client.Client
@@ -52,7 +53,7 @@ type DefaultRBACReconciler struct {
 // +kubebuilder:rbac:groups="apiextensions.k8s.io",resources=customresourcedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups="apiregistration.k8s.io",resources=apiservices,verbs=get;list;watch
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterroles,verbs=get;list;watch;create;update;patch;escalate
-// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=delete
 
 // Reconcile ignores the request and always reconciles read-all, the labels of
 // cluster-admin and the stale binding. Every step is tried, so one failing write
@@ -185,7 +186,6 @@ func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.DefaultReadAllPermissionsName}},
 		{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName}},
 	}
-	clusterRoleBindings := []*rbacv1.ClusterRoleBinding{{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}}}
 
 	// Every watch maps to the same request, so the work queue holds at most
 	// one item.
@@ -198,6 +198,5 @@ func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WatchesMetadata(crds, enqueue).
 		WatchesMetadata(apiServices, enqueue).
 		Watches(&rbacv1.ClusterRole{}, enqueue, builder.WithPredicates(objectKeyPredicate(clusterRoles))).
-		Watches(&rbacv1.ClusterRoleBinding{}, enqueue, builder.WithPredicates(objectKeyPredicate(clusterRoleBindings))).
 		Complete(r)
 }
