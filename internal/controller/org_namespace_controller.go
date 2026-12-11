@@ -110,8 +110,9 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 // ensureAutomationControlledRBAC creates the automation ServiceAccount in the org
 // namespace and binds it to the "write-silences", "kamaji-datastore-manager" and
-// "cluster-app-chart-lookups" ClusterRoles. All of these are controlled by the
-// org namespace.
+// "cluster-app-chart-lookups" ClusterRoles, and binds Kyverno's background
+// controller to "write-kyverno-generated-externalsecrets" in the namespace. All
+// of these are controlled by the org namespace.
 func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Context, ns *corev1.Namespace) error {
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.AutomationServiceAccountName, Namespace: ns.Name,
@@ -155,6 +156,30 @@ func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Cont
 		if err != nil {
 			return fmt.Errorf("creating or updating ClusterRoleBinding %s: %w", crb.Name, err)
 		}
+	}
+
+	// Lets Kyverno generate policies create ExternalSecrets and SecretStores
+	// from the Secrets that trigger them, in this org namespace only. The
+	// ClusterRole is provisioned by the default-namespace controller.
+	kyvernoRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
+		Name: pkgkey.WriteKyvernoGeneratedESOResourcesPermissionsName, Namespace: ns.Name,
+	}}
+	_, err = ctrl.CreateOrUpdate(ctx, r.Client, kyvernoRB, func() error {
+		metav1.SetMetaDataLabel(&kyvernoRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
+		kyvernoRB.Subjects = []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      pkgkey.KyvernoBackgroundControllerServiceAccountName,
+			Namespace: pkgkey.KyvernoNamespaceName,
+		}}
+		kyvernoRB.RoleRef = rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     pkgkey.WriteKyvernoGeneratedESOResourcesPermissionsName,
+		}
+		return controllerutil.SetControllerReference(ns, kyvernoRB, r.Scheme)
+	})
+	if err != nil {
+		return fmt.Errorf("creating or updating RoleBinding %s/%s: %w", kyvernoRB.Namespace, kyvernoRB.Name, err)
 	}
 	return nil
 }
