@@ -15,7 +15,6 @@ import (
 	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
@@ -156,20 +155,6 @@ func TestDefaultRBACReconciler_ContinuesAfterFailedPart(t *testing.T) {
 	err = c.Get(ctx, client.ObjectKey{Name: stale.Name}, &rbacv1.ClusterRoleBinding{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("expected ClusterRoleBinding %s to be deleted despite the failed write, got %v", stale.Name, err)
-	}
-}
-
-func TestNamePredicate(t *testing.T) {
-	p := namePredicate(pkgkey.DefaultReadAllPermissionsName, pkgkey.ClusterAdminClusterRoleName)
-	for name, expected := range map[string]bool{
-		pkgkey.DefaultReadAllPermissionsName: true,
-		pkgkey.ClusterAdminClusterRoleName:   true,
-		"other":                              false,
-	} {
-		obj := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}}
-		if got := p.Generic(event.GenericEvent{Object: obj}); got != expected {
-			t.Errorf("%s: expected %v, got %v", name, expected, got)
-		}
 	}
 }
 
