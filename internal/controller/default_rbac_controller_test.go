@@ -41,7 +41,7 @@ func TestDefaultRBACReconciler_ReadAllFromDiscovery(t *testing.T) {
 		apiResource("apps", "v1", "deployments"),
 	)
 	reconcileDefaultRBAC(t, r)
-	checkReadAllResources(t, c, []string{"pods", "deployments", "pods/log"})
+	checkReadAllResources(t, c, []string{"pods", "pods/log", "deployments"})
 }
 
 // Every write to read-all triggers another reconcile, so a different

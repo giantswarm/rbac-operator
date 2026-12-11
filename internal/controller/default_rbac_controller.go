@@ -147,7 +147,11 @@ func (r *DefaultRBACReconciler) ensureClusterAdminLabels(ctx context.Context) er
 // triggers another reconcile, so they must not change when only the
 // discovery order does.
 func readAllRules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
-	var rules []rbacv1.PolicyRule
+	// ServerPreferredResources leaves out subresources, but customers need
+	// pods/log for pod logging.
+	rules := []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get", "list"}},
+	}
 	for _, list := range lists {
 		gv, err := schema.ParseGroupVersion(list.GroupVersion)
 		if err != nil {
@@ -167,11 +171,7 @@ func readAllRules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
 	slices.SortFunc(rules, func(a, b rbacv1.PolicyRule) int {
 		return cmp.Or(cmp.Compare(a.APIGroups[0], b.APIGroups[0]), cmp.Compare(a.Resources[0], b.Resources[0]))
 	})
-	// ServerPreferredResources leaves out subresources, but customers need
-	// pods/log for pod logging.
-	return append(rules, rbacv1.PolicyRule{
-		APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get", "list"},
-	})
+	return rules
 }
 
 func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
