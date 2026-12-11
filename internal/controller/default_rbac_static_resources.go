@@ -23,12 +23,11 @@ type staticRBACSet struct {
 	roleBindingTemplates []*v1alpha1.RoleBindingTemplate
 }
 
-// staticRBACObjects returns the static part of the default RBAC: objects that
-// only depend on the operator's configuration, which comes from Helm values.
-// read-all is not part of it, since it is built from API discovery.
-// Reconcile adds the managed-by label to all of them.
+// staticRBACObjects returns the objects that only depend on the operator's
+// configuration, which comes from Helm values. read-all is not one of them,
+// since it is built from API discovery.
 //
-// TODO: all of these can probably be templates in the Helm chart instead.
+// NOTE: all of these can probably be templates in the Helm chart instead.
 // The operator would then only keep DefaultRBACReconciler.
 func (r *DefaultRBACStaticReconciler) staticRBACObjects() staticRBACSet {
 	// Global ClusterRoles.
@@ -138,7 +137,7 @@ func (r *DefaultRBACStaticReconciler) staticRBACObjects() staticRBACSet {
 				{APIGroups: []string{"release.giantswarm.io"}, Resources: []string{"releases"}, Verbs: []string{"get", "list", "watch"}},
 			},
 		},
-		// No rules: only used as the role reference of RoleBindings in
+		// No rules, only used as the role reference of RoleBindings in
 		// organization namespaces, which the cluster namespace controller
 		// turns into access to cluster namespace apps.
 		{

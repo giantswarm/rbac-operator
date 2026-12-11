@@ -28,17 +28,10 @@ import (
 // the flux RoleBindingTemplates. Some of these live in the default namespace,
 // but the controller does not reconcile that namespace. It watches the objects
 // it manages and recreates all of them on any change.
-//
-// The objects are defined in default_rbac_static_resources.go. read-all and the
-// other parts a Helm chart cannot provide are handled by
-// DefaultRBACReconciler.
 type DefaultRBACStaticReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
-	// Subjects are []rbacv1.Subject instead of []accessgroup.AccessGroup because
-	// service/internal/accessgroup cannot be imported from internal/controller.
-	// Callers in service/service.go must convert via accessgroup.GroupsToSubjects().
 	CustomerAdminSubjects  []rbacv1.Subject
 	CustomerReaderSubjects []rbacv1.Subject
 	GSAdminSubjects        []rbacv1.Subject
@@ -54,10 +47,7 @@ type DefaultRBACStaticReconciler struct {
 
 // Reconcile ignores the request and always reconciles all of the static
 // default RBAC. Every object is tried, so one failing write does not keep the
-// others from being reconciled, and all failures are returned together.
-//
-// Each loop creates the object, or updates the fields the operator sets.
-// applyMetadata sets the labels and annotations.
+// others from being reconciled.
 func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	logf.FromContext(ctx).Info("reconciling default RBAC static objects")
 
@@ -141,8 +131,7 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 }
 
 func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	// Every watch maps to the same request, so the work queue holds at most
-	// one item.
+	// Every watch maps to the same request.
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "default-rbac-static"}}
 	enqueue := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{req}
@@ -152,7 +141,7 @@ func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("default_rbac_static").
 		// Reconcile once at startup, so a fresh cluster without any of the
-		// objects still gets them: the watches below only see existing ones.
+		// objects still gets them. The watches below only see existing ones.
 		WatchesRawSource(source.Func(func(_ context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 			q.Add(req)
 			return nil

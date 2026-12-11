@@ -41,10 +41,9 @@ const readAllResyncPeriod = 5 * time.Minute
 //   - deleting the write-all-customer-group ClusterRoleBinding of earlier
 //     releases.
 //
-// It watches CRDs and APIServices, and read-all and cluster-admin, and
-// reconciles every readAllResyncPeriod. The stale binding is not watched: every
-// reconcile deletes it again. The static default RBAC is handled by
-// DefaultRBACStaticReconciler.
+// It reconciles when a CRD or APIService changes, and every
+// readAllResyncPeriod. The stale binding is not watched: every reconcile
+// deletes it again.
 type DefaultRBACReconciler struct {
 	client.Client
 	DiscoveryClient discovery.DiscoveryInterface
@@ -119,8 +118,8 @@ func (r *DefaultRBACReconciler) ensureReadAll(ctx context.Context) error {
 	return nil
 }
 
-// ensureClusterAdminLabels labels cluster-admin so it shows up in the UI. Helm
-// can't, since it doesn't own it. It is only labelled, never created.
+// ensureClusterAdminLabels labels cluster-admin so it shows up in the UI.
+// It is only labelled, never created.
 func (r *DefaultRBACReconciler) ensureClusterAdminLabels(ctx context.Context) error {
 	clusterAdmin := &rbacv1.ClusterRole{}
 	err := r.Get(ctx, client.ObjectKey{Name: pkgkey.ClusterAdminClusterRoleName}, clusterAdmin)
@@ -187,8 +186,7 @@ func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.ClusterAdminClusterRoleName}},
 	}
 
-	// Every watch maps to the same request, so the work queue holds at most
-	// one item.
+	// Every watch maps to the same request.
 	enqueue := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "default-rbac"}}}
 	})
