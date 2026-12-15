@@ -28,6 +28,7 @@ const testCrossplaneClusterRoleName = "crossplane-edit"
 var crossplaneEditCR = rbacv1.ClusterRole{
 	ObjectMeta: metav1.ObjectMeta{
 		Name: testCrossplaneClusterRoleName,
+		UID:  "crossplane-edit-uid",
 	},
 }
 
@@ -109,6 +110,28 @@ func Test_Reconcile(t *testing.T) {
 				t.Fatalf("error == %#v, was not NotFound", err)
 			} else if err != nil {
 				t.Fatalf("error == %#v, was expecting no error", err)
+			}
+
+			wantRoleRef := rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "ClusterRole",
+				Name:     testCrossplaneClusterRoleName,
+			}
+			if !reflect.DeepEqual(gotCRB.RoleRef, wantRoleRef) {
+				t.Fatalf("roleRef == %#v, want %#v", gotCRB.RoleRef, wantRoleRef)
+			}
+
+			isTrue := true
+			wantOwnerRefs := []metav1.OwnerReference{{
+				APIVersion:         rbacv1.SchemeGroupVersion.String(),
+				Kind:               "ClusterRole",
+				Name:               tc.clusterRole.Name,
+				UID:                tc.clusterRole.UID,
+				Controller:         &isTrue,
+				BlockOwnerDeletion: &isTrue,
+			}}
+			if !reflect.DeepEqual(gotCRB.OwnerReferences, wantOwnerRefs) {
+				t.Fatalf("ownerReferences == %#v, want %#v", gotCRB.OwnerReferences, wantOwnerRefs)
 			}
 		})
 	}
