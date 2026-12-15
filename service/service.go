@@ -27,7 +27,6 @@ import (
 	"github.com/giantswarm/rbac-operator/internal/controller"
 	"github.com/giantswarm/rbac-operator/pkg/project"
 	"github.com/giantswarm/rbac-operator/service/collector"
-	"github.com/giantswarm/rbac-operator/service/controller/clusternamespace"
 	"github.com/giantswarm/rbac-operator/service/internal/accessgroup"
 )
 
@@ -42,9 +41,8 @@ type Config struct {
 type Service struct {
 	Version *version.Service
 
-	bootOnce                   sync.Once
-	clusterNamespaceController *clusternamespace.ClusterNamespace
-	operatorCollector          *collector.Set
+	bootOnce          sync.Once
+	operatorCollector *collector.Set
 
 	writeAllCustomerSubjects []rbacv1.Subject
 	readAllCustomerSubjects  []rbacv1.Subject
@@ -158,20 +156,6 @@ func New(config Config) (*Service, error) {
 		}
 	}
 
-	var clusterNamespaceController *clusternamespace.ClusterNamespace
-	{
-
-		c := clusternamespace.ClusterNamespaceConfig{
-			K8sClient: k8sClient,
-			Logger:    config.Logger,
-		}
-
-		clusterNamespaceController, err = clusternamespace.NewClusterNamespace(c)
-		if err != nil {
-			return nil, microerror.Mask(err)
-		}
-	}
-
 	crossplaneBindTriggeringClusterRole := config.Viper.GetString(config.Flag.Service.CrossplaneBindTriggeringClusterRoleName)
 
 	var customerAdminSubjects []rbacv1.Subject
@@ -236,9 +220,8 @@ func New(config Config) (*Service, error) {
 	s := &Service{
 		Version: versionService,
 
-		bootOnce:                   sync.Once{},
-		clusterNamespaceController: clusterNamespaceController,
-		operatorCollector:          operatorCollector,
+		bootOnce:          sync.Once{},
+		operatorCollector: operatorCollector,
 
 		writeAllCustomerSubjects: accessgroup.GroupsToSubjects(accessGroups.WriteAllCustomerGroups),
 		readAllCustomerSubjects:  accessgroup.GroupsToSubjects(accessGroups.ReadAllCustomerGroups),
@@ -307,8 +290,6 @@ func (s *Service) Boot(ctx context.Context) {
 				panic(microerror.JSON(microerror.Mask(err)))
 			}
 		}()
-
-		go s.clusterNamespaceController.Boot(ctx)
 
 		go func() {
 			err := s.kubebuilderManager.Start(ctx)
