@@ -286,7 +286,6 @@ func (s *Service) Boot(ctx context.Context) {
 
 		if err := (&controller.DefaultRBACStaticReconciler{
 			Client:                 s.kubebuilderManager.GetClient(),
-			Scheme:                 s.kubebuilderManager.GetScheme(),
 			CustomerAdminSubjects:  s.writeAllCustomerSubjects,
 			CustomerReaderSubjects: s.readAllCustomerSubjects,
 			GSAdminSubjects:        s.gsAdminSubjects,

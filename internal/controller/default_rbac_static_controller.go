@@ -8,7 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -30,8 +29,6 @@ import (
 // it manages and recreates all of them on any change.
 type DefaultRBACStaticReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
-
 	CustomerAdminSubjects  []rbacv1.Subject
 	CustomerReaderSubjects []rbacv1.Subject
 	GSAdminSubjects        []rbacv1.Subject

@@ -248,7 +248,6 @@ func newDefaultRBACStaticReconciler(t *testing.T, provider string, objects ...cl
 	c := newDefaultRBACClient(t, objects...)
 	return &DefaultRBACStaticReconciler{
 		Client:                 c,
-		Scheme:                 c.Scheme(),
 		CustomerAdminSubjects:  dnsCustomerAdmins,
 		CustomerReaderSubjects: dnsCustomerAdmins,
 		GSAdminSubjects:        dnsGSAdmins,
