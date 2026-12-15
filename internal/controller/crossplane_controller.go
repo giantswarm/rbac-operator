@@ -134,6 +134,14 @@ func (r *CrossplaneReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return obj.GetName() == r.CrossplaneBindTriggeringClusterRole
 	})
 
+	// Owns enqueues the owner of any ClusterRoleBinding controlled by a ClusterRole,
+	// so limit it to the one binding this controller manages. The name is immutable,
+	// unlike a label, so a change to the object cannot make the predicate miss it.
+	crbName := pkgkey.CrossplaneBindClusterRoleBindingName(r.CrossplaneBindTriggeringClusterRole)
+	crbPredicate := predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return obj.GetName() == crbName
+	})
+
 	nsPredicate, err := predicate.LabelSelectorPredicate(metav1.LabelSelector{
 		MatchExpressions: []metav1.LabelSelectorRequirement{
 			{Key: label.Organization, Operator: metav1.LabelSelectorOpExists},
@@ -149,7 +157,7 @@ func (r *CrossplaneReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&rbacv1.ClusterRole{}, builder.WithPredicates(crPredicate)).
-		Owns(&rbacv1.ClusterRoleBinding{}).
+		Owns(&rbacv1.ClusterRoleBinding{}, builder.WithPredicates(crbPredicate)).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(nsMapper), builder.WithPredicates(nsPredicate)).
 		Complete(r)
 }
