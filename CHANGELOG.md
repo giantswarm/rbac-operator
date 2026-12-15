@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Update `k8s.io/api`, `k8s.io/apimachinery` and `k8s.io/client-go` to v0.37.4 and `sigs.k8s.io/controller-runtime` to v0.25.3.
+
 ## [1.4.0] - 2026-11-27
 
 ### Added
