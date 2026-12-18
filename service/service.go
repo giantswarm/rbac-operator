@@ -6,27 +6,29 @@ import (
 	"context"
 	"sync"
 
-	"github.com/giantswarm/rbac-operator/api/v1alpha1"
-	"github.com/giantswarm/rbac-operator/service/controller/defaultnamespace"
-	"github.com/giantswarm/rbac-operator/service/controller/rolebindingtemplate"
-
-	"github.com/giantswarm/rbac-operator/service/internal/accessgroup"
-
 	"github.com/giantswarm/k8sclient/v8/pkg/k8sclient"
 	"github.com/giantswarm/k8sclient/v8/pkg/k8srestconfig"
 	"github.com/giantswarm/microendpoint/service/version"
 	"github.com/giantswarm/microerror"
 	"github.com/giantswarm/micrologger"
 	security "github.com/giantswarm/organization-operator/api/v1alpha1"
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	"github.com/giantswarm/rbac-operator/api/v1alpha1"
 	"github.com/giantswarm/rbac-operator/flag"
+	"github.com/giantswarm/rbac-operator/internal/controller"
 	"github.com/giantswarm/rbac-operator/pkg/project"
 	"github.com/giantswarm/rbac-operator/service/collector"
 	"github.com/giantswarm/rbac-operator/service/controller/clusternamespace"
-	"github.com/giantswarm/rbac-operator/service/controller/crossplane"
-	"github.com/giantswarm/rbac-operator/service/controller/rbac"
+	"github.com/giantswarm/rbac-operator/service/internal/accessgroup"
 )
 
 // Config represents the configuration used to create a new service.
@@ -40,13 +42,20 @@ type Config struct {
 type Service struct {
 	Version *version.Service
 
-	bootOnce                      sync.Once
-	clusterController             *defaultnamespace.DefaultNamespace
-	rbacController                *rbac.RBAC
-	clusterNamespaceController    *clusternamespace.ClusterNamespace
-	crossplaneController          *crossplane.Crossplane
-	roleBindingTemplateController *rolebindingtemplate.RoleBindingTemplate
-	operatorCollector             *collector.Set
+	bootOnce                   sync.Once
+	clusterNamespaceController *clusternamespace.ClusterNamespace
+	operatorCollector          *collector.Set
+
+	writeAllCustomerSubjects []rbacv1.Subject
+	readAllCustomerSubjects  []rbacv1.Subject
+	gsAdminSubjects          []rbacv1.Subject
+	provider                 string
+
+	kubebuilderManager ctrl.Manager
+	discoveryClient    discovery.DiscoveryInterface
+
+	crossplaneBindTriggeringClusterRole string
+	customerAdminSubjects               []rbacv1.Subject
 }
 
 // New creates a new configured service object.
@@ -114,10 +123,17 @@ func New(config Config) (*Service, error) {
 
 	var accessGroups accessgroup.AccessGroups
 	{
-		err = config.Viper.UnmarshalKey(config.Flag.Service.AccessGroups, &accessGroups)
-		if err != nil {
-			// TODO: Log error
-			accessGroups = accessgroup.AccessGroups{}
+		// The flag defaults to an empty string, which means no access groups are
+		// configured and only the legacy group flags apply.
+		if raw := config.Viper.Get(config.Flag.Service.AccessGroups); raw != nil && raw != "" {
+			// Fail on unknown keys too. a typo must not silently drop groups,
+			// since empty customer groups revoke their bindings.
+			err = config.Viper.UnmarshalKey(config.Flag.Service.AccessGroups, &accessGroups, func(c *mapstructure.DecoderConfig) {
+				c.ErrorUnused = true
+			})
+			if err != nil {
+				return nil, microerror.Maskf(invalidConfigError, "parsing %s: %s", config.Flag.Service.AccessGroups, err)
+			}
 		}
 
 		legacyCustomerAdminGroup := config.Viper.GetString(config.Flag.Service.WriteAllCustomerGroup)
@@ -134,18 +150,9 @@ func New(config Config) (*Service, error) {
 	provider := config.Viper.GetString(config.Flag.Service.Provider)
 	config.Logger.Log("level", "info", "message", "starting with provider setting", "provider", provider)
 
-	var clusterController *defaultnamespace.DefaultNamespace
+	var discoveryClient discovery.DiscoveryInterface
 	{
-		c := defaultnamespace.DefaultNamespaceConfig{
-			K8sClient:            k8sClient,
-			Logger:               config.Logger,
-			CustomerAdminGroups:  accessGroups.WriteAllCustomerGroups,
-			CustomerReaderGroups: accessGroups.ReadAllCustomerGroups,
-			GSAdminGroups:        accessGroups.WriteAllGiantswarmGroups,
-			Provider:             provider,
-		}
-
-		clusterController, err = defaultnamespace.NewDefaultNamespace(c)
+		discoveryClient, err = discovery.NewDiscoveryClientForConfig(restConfig)
 		if err != nil {
 			return nil, microerror.Mask(err)
 		}
@@ -165,51 +172,15 @@ func New(config Config) (*Service, error) {
 		}
 	}
 
-	var rbacController *rbac.RBAC
-	{
+	crossplaneBindTriggeringClusterRole := config.Viper.GetString(config.Flag.Service.CrossplaneBindTriggeringClusterRoleName)
 
-		c := rbac.RBACConfig{
-			K8sClient: k8sClient,
-			Logger:    config.Logger,
-
-			WriteAllCustomerGroups: accessGroups.WriteAllCustomerGroups,
-			ReadAllCustomerGroups:  accessGroups.ReadAllCustomerGroups,
-		}
-
-		rbacController, err = rbac.NewRBAC(c)
-		if err != nil {
-			return nil, microerror.Mask(err)
-		}
-	}
-
-	var crossplaneController *crossplane.Crossplane
-	{
-		c := crossplane.CrossplaneConfig{
-			K8sClient: k8sClient,
-			Logger:    config.Logger,
-
-			CustomerAdminGroups:                 accessGroups.WriteAllCustomerGroups,
-			CustomerReaderGroups:                accessGroups.ReadAllCustomerGroups,
-			CrossplaneBindTriggeringClusterRole: config.Viper.GetString(config.Flag.Service.CrossplaneBindTriggeringClusterRoleName),
-		}
-
-		crossplaneController, err = crossplane.NewCrossplane(c)
-		if err != nil {
-			return nil, microerror.Mask(err)
-		}
-	}
-
-	var roleBindingTemplateController *rolebindingtemplate.RoleBindingTemplate
-	{
-		c := rolebindingtemplate.RoleBindingTemplateConfig{
-			K8sClient: k8sClient,
-			Logger:    config.Logger,
-		}
-
-		roleBindingTemplateController, err = rolebindingtemplate.NewRoleBindingTemplate(c)
-		if err != nil {
-			return nil, microerror.Mask(err)
-		}
+	var customerAdminSubjects []rbacv1.Subject
+	for _, g := range accessGroups.WriteAllCustomerGroups {
+		customerAdminSubjects = append(customerAdminSubjects, rbacv1.Subject{
+			APIGroup: "rbac.authorization.k8s.io",
+			Kind:     "Group",
+			Name:     g.Name,
+		})
 	}
 
 	var operatorCollector *collector.Set
@@ -241,16 +212,43 @@ func New(config Config) (*Service, error) {
 		}
 	}
 
+	var kubebuilderManager ctrl.Manager
+	{
+		scheme := runtime.NewScheme()
+		if err = clientgoscheme.AddToScheme(scheme); err != nil {
+			return nil, microerror.Mask(err)
+		}
+		if err = security.AddToScheme(scheme); err != nil {
+			return nil, microerror.Mask(err)
+		}
+		if err = v1alpha1.AddToScheme(scheme); err != nil {
+			return nil, microerror.Mask(err)
+		}
+		kubebuilderManager, err = ctrl.NewManager(restConfig, ctrl.Options{
+			Scheme: scheme,
+			Logger: zap.New(),
+		})
+		if err != nil {
+			return nil, microerror.Mask(err)
+		}
+	}
+
 	s := &Service{
 		Version: versionService,
 
-		bootOnce:                      sync.Once{},
-		clusterController:             clusterController,
-		rbacController:                rbacController,
-		clusterNamespaceController:    clusterNamespaceController,
-		operatorCollector:             operatorCollector,
-		crossplaneController:          crossplaneController,
-		roleBindingTemplateController: roleBindingTemplateController,
+		bootOnce:                   sync.Once{},
+		clusterNamespaceController: clusterNamespaceController,
+		operatorCollector:          operatorCollector,
+
+		writeAllCustomerSubjects: accessgroup.GroupsToSubjects(accessGroups.WriteAllCustomerGroups),
+		readAllCustomerSubjects:  accessgroup.GroupsToSubjects(accessGroups.ReadAllCustomerGroups),
+		gsAdminSubjects:          accessgroup.GroupsToSubjects(accessGroups.WriteAllGiantswarmGroups),
+		provider:                 provider,
+
+		kubebuilderManager:                  kubebuilderManager,
+		discoveryClient:                     discoveryClient,
+		crossplaneBindTriggeringClusterRole: crossplaneBindTriggeringClusterRole,
+		customerAdminSubjects:               customerAdminSubjects,
 	}
 
 	return s, nil
@@ -258,8 +256,48 @@ func New(config Config) (*Service, error) {
 
 func (s *Service) Boot(ctx context.Context) {
 	s.bootOnce.Do(func() {
-		err := s.clusterController.EnsureResourcesCreated(ctx)
-		if err != nil {
+		// kubebuilderManager is created in New but controllers are registered in Boot for
+		// now to avoid duplicate-name errors when New() is called multiple times in tests.
+		if err := (&controller.RoleBindingTemplateReconciler{
+			Client:   s.kubebuilderManager.GetClient(),
+			Scheme:   s.kubebuilderManager.GetScheme(),
+			Recorder: s.kubebuilderManager.GetEventRecorder("rolebindingtemplate-controller"),
+		}).SetupWithManager(s.kubebuilderManager); err != nil {
+			panic(microerror.JSON(microerror.Mask(err)))
+		}
+
+		if err := (&controller.CrossplaneReconciler{
+			Client:                              s.kubebuilderManager.GetClient(),
+			Scheme:                              s.kubebuilderManager.GetScheme(),
+			CustomerAdminGroups:                 s.customerAdminSubjects,
+			CrossplaneBindTriggeringClusterRole: s.crossplaneBindTriggeringClusterRole,
+		}).SetupWithManager(s.kubebuilderManager); err != nil {
+			panic(microerror.JSON(microerror.Mask(err)))
+		}
+
+		if err := (&controller.OrgNamespaceReconciler{
+			Client:                   s.kubebuilderManager.GetClient(),
+			Scheme:                   s.kubebuilderManager.GetScheme(),
+			WriteAllCustomerSubjects: s.writeAllCustomerSubjects,
+			ReadAllCustomerSubjects:  s.readAllCustomerSubjects,
+		}).SetupWithManager(s.kubebuilderManager); err != nil {
+			panic(microerror.JSON(microerror.Mask(err)))
+		}
+
+		if err := (&controller.DefaultRBACStaticReconciler{
+			Client:                 s.kubebuilderManager.GetClient(),
+			CustomerAdminSubjects:  s.writeAllCustomerSubjects,
+			CustomerReaderSubjects: s.readAllCustomerSubjects,
+			GSAdminSubjects:        s.gsAdminSubjects,
+			Provider:               s.provider,
+		}).SetupWithManager(s.kubebuilderManager); err != nil {
+			panic(microerror.JSON(microerror.Mask(err)))
+		}
+
+		if err := (&controller.DefaultRBACReconciler{
+			Client:          s.kubebuilderManager.GetClient(),
+			DiscoveryClient: s.discoveryClient,
+		}).SetupWithManager(s.kubebuilderManager); err != nil {
 			panic(microerror.JSON(microerror.Mask(err)))
 		}
 
@@ -270,14 +308,13 @@ func (s *Service) Boot(ctx context.Context) {
 			}
 		}()
 
-		go s.clusterController.Controller.Boot(ctx)
-
-		go s.rbacController.Boot(ctx)
-
 		go s.clusterNamespaceController.Boot(ctx)
 
-		go s.crossplaneController.Boot(ctx)
-
-		go s.roleBindingTemplateController.Boot(ctx)
+		go func() {
+			err := s.kubebuilderManager.Start(ctx)
+			if err != nil {
+				panic(microerror.JSON(microerror.Mask(err)))
+			}
+		}()
 	})
 }
