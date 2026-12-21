@@ -17,7 +17,7 @@ type ClientsetWithResources struct {
 	discovery *FakeDiscoveryWithResources
 }
 
-func (c *ClientsetWithResources) Discovery() discovery.DiscoveryInterface {
+func (c *ClientsetWithResources) Discovery() discovery.DiscoveryInterfaces {
 	return c.discovery
 }
 
