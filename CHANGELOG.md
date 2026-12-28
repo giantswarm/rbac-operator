@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Upgrade the kubebuilder scaffold to v4.15.0. The main package moves to `cmd/main.go`, the CRD to `config/crd/bases`, and `make manifests` also writes the ClusterRole generated from the RBAC markers to `config/rbac/role.yaml`.
+
 ## [1.4.0] - 2026-11-27
 
 ### Added
