@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add the `--leader-elect` flag. It is off by default.
+- Add the kubebuilder kustomize manifests in `config/`, so `make build-installer` renders a working `dist/install.yaml`. The Helm chart is still what we deploy.
+
 ### Changed
 
 - Upgrade the kubebuilder scaffold to v4.15.0. The main package moves to `cmd/main.go`, the CRD to `config/crd/bases`, and `make manifests` also writes the ClusterRole generated from the RBAC markers to `config/rbac/role.yaml`.

@@ -12,11 +12,12 @@ not the flags.
 | `--provider` | `provider` | | Infrastructure provider, such as `capa`. `capa` adds AWS-specific RBAC. |
 | `--crossplane-bind-triggering-cluster-role` | | `crossplane-edit` | ClusterRole, created by Crossplane's RBAC manager, whose presence makes the operator bind it to the customer admin groups and the organizations' automation ServiceAccounts. |
 | `--metrics-bind-address` | | `:8000` | Address of the Prometheus metrics endpoint, `/metrics`. `0` disables it. |
-| `--metrics-secure` | | `false` | Serve the metrics endpoint over HTTPS. |
+| `--metrics-secure` | | `false` | Serve the metrics endpoint over HTTPS. Clients then need a token allowed to `get` the `/metrics` non-resource URL. |
 | `--metrics-cert-path` | | | Directory with the metrics server certificate. When empty and `--metrics-secure` is set, a self-signed certificate is generated. |
 | `--metrics-cert-name`, `--metrics-cert-key` | | `tls.crt`, `tls.key` | File names of the metrics server certificate and key in `--metrics-cert-path`. |
 | `--health-probe-bind-address` | | `:8081` | Address of the `/healthz` and `/readyz` probes. |
 | `--pprof-bind-address` | | | Address of the pprof debug endpoint, `/debug/pprof/`. Empty disables it. The chart sets `127.0.0.1:6060`. |
+| `--leader-elect` | | `false` | Elect a leader, so that only one of several replicas reconciles. |
 | `--kubeconfig` | | | Kubeconfig to connect to Kubernetes. Takes precedence over the other connection flags. |
 | `--kubernetes-in-cluster` | | `false` | Use the in-cluster configuration. The chart sets it. |
 | `--kubernetes-address` | | | Address of the Kubernetes API server, used when neither `--kubeconfig` nor `--kubernetes-in-cluster` is set. |
