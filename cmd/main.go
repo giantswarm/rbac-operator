@@ -1,132 +1,183 @@
 package main
 
 import (
-	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
 
-	"github.com/giantswarm/microerror"
-	"github.com/giantswarm/microkit/command"
-	microserver "github.com/giantswarm/microkit/server"
-	"github.com/giantswarm/micrologger"
-	"github.com/go-logr/logr"
-	"github.com/spf13/viper"
-	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+	security "github.com/giantswarm/organization-operator/api/v1alpha1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/giantswarm/rbac-operator/flag"
+	"github.com/giantswarm/rbac-operator/api/v1alpha1"
+	"github.com/giantswarm/rbac-operator/internal/controller"
 	"github.com/giantswarm/rbac-operator/pkg/project"
-	"github.com/giantswarm/rbac-operator/server"
-	"github.com/giantswarm/rbac-operator/service"
 )
 
-var (
-	f *flag.Flag = flag.New()
-)
+// options holds the command line configuration of the operator.
+type options struct {
+	metricsAddr string
+	probeAddr   string
+
+	provider                            string
+	crossplaneBindTriggeringClusterRole string
+
+	writeAllCustomerGroups   groupNames
+	readAllCustomerGroups    groupNames
+	writeAllGiantswarmGroups groupNames
+
+	zap zap.Options
+}
+
+// groupNames is a repeatable flag. Empty values are ignored and duplicates are
+// dropped, so the Helm chart can pass its legacy single-group values alongside
+// the group lists.
+type groupNames []string
+
+func (g *groupNames) String() string { return strings.Join(*g, ",") }
+
+func (g *groupNames) Set(name string) error {
+	if name != "" && !slices.Contains(*g, name) {
+		*g = append(*g, name)
+	}
+	return nil
+}
+
+// subjects returns a Group subject for each group name.
+func (g groupNames) subjects() []rbacv1.Subject {
+	var subjects []rbacv1.Subject
+	for _, name := range g {
+		subjects = append(subjects, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: name})
+	}
+	return subjects
+}
+
+func parseOptions(fs *flag.FlagSet, args []string) (options, error) {
+	var o options
+	fs.StringVar(&o.metricsAddr, "metrics-bind-address", ":8000", "The address the metrics endpoint binds to. Use 0 to disable it.")
+	fs.StringVar(&o.probeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
+	fs.StringVar(&o.provider, "provider", "", "Infrastructure provider (e.g. capa, capz, capv).")
+	fs.StringVar(&o.crossplaneBindTriggeringClusterRole, "crossplane-bind-triggering-cluster-role", "crossplane-edit",
+		"ClusterRole name created by rbac-manager from crossplane that triggers binding to customer's admin group.")
+	fs.Var(&o.writeAllCustomerGroups, "write-all-customer-group", "Customer group with admin access. Repeatable.")
+	fs.Var(&o.readAllCustomerGroups, "read-all-customer-group", "Customer group with read-only access. Repeatable.")
+	fs.Var(&o.writeAllGiantswarmGroups, "write-all-giantswarm-group", "Giant Swarm admin group. Repeatable, at least one is required.")
+	o.zap.BindFlags(fs)
+
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	if len(o.writeAllGiantswarmGroups) == 0 {
+		return o, errors.New("at least one --write-all-giantswarm-group is required")
+	}
+	return o, nil
+}
 
 func main() {
-	err := mainE(context.Background())
-	if err != nil {
-		panic(microerror.JSON(err))
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 
-func mainE(ctx context.Context) error {
-	var err error
-
-	// operatorkit pulls in controller-runtime's workqueue, which logs through
-	// its own global logr.Logger. Without an explicit SetLogger call, that
-	// logger sits in a buffering state that can stall the workqueue once it
-	// falls back to its default. We don't use controller-runtime's own
-	// logging (micrologger is used throughout instead), so discard it.
-	ctrllog.SetLogger(logr.Discard())
-
-	var logger micrologger.Logger
-	{
-		c := micrologger.Config{}
-
-		logger, err = micrologger.New(c)
-		if err != nil {
-			return microerror.Mask(err)
-		}
-	}
-
-	// We define a server factory to create the custom server once all command
-	// line flags are parsed and all microservice configuration is storted out.
-	serverFactory := func(v *viper.Viper) microserver.Server {
-		// Create a new custom service which implements business logic.
-		var newService *service.Service
-		{
-			c := service.Config{
-				Logger: logger,
-
-				Flag:  f,
-				Viper: v,
-			}
-
-			newService, err = service.New(c)
-			if err != nil {
-				panic(microerror.JSON(err))
-			}
-
-			go newService.Boot(ctx)
-		}
-
-		// Create a new custom server which bundles our endpoints.
-		var newServer microserver.Server
-		{
-			c := server.Config{
-				Logger:  logger,
-				Service: newService,
-
-				Viper: v,
-			}
-
-			newServer, err = server.New(c)
-			if err != nil {
-				panic(microerror.JSON(err))
-			}
-		}
-
-		return newServer
-	}
-
-	// Create a new microkit command which manages our custom microservice.
-	var newCommand command.Command
-	{
-		c := command.Config{
-			Logger:        logger,
-			ServerFactory: serverFactory,
-
-			Description: project.Description(),
-			GitCommit:   project.GitSHA(),
-			Name:        project.Name(),
-			Source:      project.Source(),
-			Version:     project.Version(),
-		}
-
-		newCommand, err = command.New(c)
-		if err != nil {
-			return microerror.Mask(err)
-		}
-	}
-
-	daemonCommand := newCommand.DaemonCommand().CobraCommand()
-
-	daemonCommand.PersistentFlags().String(f.Service.WriteAllCustomerGroup, "", "Customer identity provider admin group.")
-	daemonCommand.PersistentFlags().String(f.Service.WriteAllGiantswarmGroup, "", "Giant Swarm identity provider admin group.")
-	daemonCommand.PersistentFlags().String(f.Service.Kubernetes.Address, "http://127.0.0.1:6443", "Address used to connect to Kubernetes. When empty in-cluster config is created.")
-	daemonCommand.PersistentFlags().Bool(f.Service.Kubernetes.InCluster, false, "Whether to use the in-cluster config to authenticate with Kubernetes.")
-	daemonCommand.PersistentFlags().String(f.Service.Kubernetes.KubeConfig, "", "KubeConfig used to connect to Kubernetes. When empty other settings are used.")
-	daemonCommand.PersistentFlags().String(f.Service.Kubernetes.TLS.CAFile, "", "Certificate authority file path to use to authenticate with Kubernetes.")
-	daemonCommand.PersistentFlags().String(f.Service.Kubernetes.TLS.CrtFile, "", "Certificate file path to use to authenticate with Kubernetes.")
-	daemonCommand.PersistentFlags().String(f.Service.Kubernetes.TLS.KeyFile, "", "Key file path to use to authenticate with Kubernetes.")
-	daemonCommand.PersistentFlags().String(f.Service.AccessGroups, "", "Groups to be granted access to resources in the cluster")
-	daemonCommand.PersistentFlags().String(f.Service.CrossplaneBindTriggeringClusterRoleName, "crossplane-edit",
-		"ClusterRole name created by rbac-manager from crossplane that triggers binding to customer's admin group.")
-	daemonCommand.PersistentFlags().String(f.Service.Provider, "", "Infrastructure provider (e.g. capa, capz, capv).")
-
-	err = newCommand.CobraCommand().Execute()
+func run() error {
+	// controller-runtime registers --kubeconfig on the default FlagSet; without
+	// it, the in-cluster config is used.
+	o, err := parseOptions(flag.CommandLine, os.Args[1:])
 	if err != nil {
-		return microerror.Mask(err)
+		return err
 	}
 
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&o.zap)))
+	log := ctrl.Log.WithName("setup")
+	log.Info("starting", "name", project.Name(), "version", project.Version(), "gitCommit", project.GitSHA(), "provider", o.provider)
+
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, security.AddToScheme, v1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			return fmt.Errorf("building scheme: %w", err)
+		}
+	}
+
+	restConfig, err := ctrl.GetConfig()
+	if err != nil {
+		return fmt.Errorf("loading kubeconfig: %w", err)
+	}
+
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: o.metricsAddr},
+		HealthProbeBindAddress: o.probeAddr,
+	})
+	if err != nil {
+		return fmt.Errorf("creating manager: %w", err)
+	}
+
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	if err != nil {
+		return fmt.Errorf("creating discovery client: %w", err)
+	}
+
+	customerAdmins := o.writeAllCustomerGroups.subjects()
+	customerReaders := o.readAllCustomerGroups.subjects()
+
+	reconcilers := []interface{ SetupWithManager(ctrl.Manager) error }{
+		&controller.RoleBindingTemplateReconciler{
+			Client:   mgr.GetClient(),
+			Scheme:   mgr.GetScheme(),
+			Recorder: mgr.GetEventRecorder("rolebindingtemplate-controller"),
+		},
+		&controller.CrossplaneReconciler{
+			Client:                              mgr.GetClient(),
+			Scheme:                              mgr.GetScheme(),
+			CustomerAdminGroups:                 customerAdmins,
+			CrossplaneBindTriggeringClusterRole: o.crossplaneBindTriggeringClusterRole,
+		},
+		&controller.OrgNamespaceReconciler{
+			Client:                   mgr.GetClient(),
+			Scheme:                   mgr.GetScheme(),
+			WriteAllCustomerSubjects: customerAdmins,
+			ReadAllCustomerSubjects:  customerReaders,
+		},
+		&controller.DefaultRBACStaticReconciler{
+			Client:                 mgr.GetClient(),
+			CustomerAdminSubjects:  customerAdmins,
+			CustomerReaderSubjects: customerReaders,
+			GSAdminSubjects:        o.writeAllGiantswarmGroups.subjects(),
+			Provider:               o.provider,
+		},
+		&controller.DefaultRBACReconciler{
+			Client:          mgr.GetClient(),
+			DiscoveryClient: discoveryClient,
+		},
+	}
+	for _, r := range controller.LegacyFinalizerReconcilers(mgr.GetClient()) {
+		reconcilers = append(reconcilers, r)
+	}
+	for _, r := range reconcilers {
+		if err := r.SetupWithManager(mgr); err != nil {
+			return fmt.Errorf("setting up %T: %w", r, err)
+		}
+	}
+
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return fmt.Errorf("adding health check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		return fmt.Errorf("adding ready check: %w", err)
+	}
+
+	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		return fmt.Errorf("running manager: %w", err)
+	}
 	return nil
 }

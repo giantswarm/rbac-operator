@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/giantswarm/k8sclient/v8/pkg/k8sclienttest"
 	"github.com/giantswarm/k8smetadata/pkg/label"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	clientgofake "k8s.io/client-go/kubernetes/fake"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -60,9 +58,7 @@ func Test_Reconcile(t *testing.T) {
 		t.Run(fmt.Sprintf("case %d: %s", i, tc.name), func(t *testing.T) {
 			var err error
 
-			k8sObj := []runtime.Object{tc.clusterRole}
-
-			var k8sClientFake *k8sclienttest.Clients
+			var fakeClient client.Client
 			{
 				testScheme := runtime.NewScheme()
 				err = corev1.AddToScheme(testScheme)
@@ -79,15 +75,12 @@ func Test_Reconcile(t *testing.T) {
 					ctrlClientObjs = append(ctrlClientObjs, crb)
 				}
 
-				k8sClientFake = k8sclienttest.NewClients(k8sclienttest.ClientsConfig{
-					CtrlClient: clientfake.NewClientBuilder().WithScheme(testScheme).WithRuntimeObjects(ctrlClientObjs...).Build(),
-					K8sClient:  clientgofake.NewSimpleClientset(k8sObj...),
-				})
+				fakeClient = clientfake.NewClientBuilder().WithScheme(testScheme).WithRuntimeObjects(ctrlClientObjs...).Build()
 			}
 
 			r := &CrossplaneReconciler{
-				Client:                              k8sClientFake.CtrlClient(),
-				Scheme:                              k8sClientFake.CtrlClient().Scheme(),
+				Client:                              fakeClient,
+				Scheme:                              fakeClient.Scheme(),
 				CrossplaneBindTriggeringClusterRole: testCrossplaneClusterRoleName,
 			}
 			if err != nil {
@@ -102,7 +95,7 @@ func Test_Reconcile(t *testing.T) {
 			}
 
 			var gotCRB rbacv1.ClusterRoleBinding
-			err = k8sClientFake.CtrlClient().Get(context.TODO(), client.ObjectKey{
+			err = fakeClient.Get(context.TODO(), client.ObjectKey{
 				Name: pkgkey.CrossplaneBindClusterRoleBindingName(testCrossplaneClusterRoleName),
 			}, &gotCRB)
 

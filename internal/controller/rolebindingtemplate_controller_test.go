@@ -8,17 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/k8sclient/v8/pkg/k8sclienttest"
 	"github.com/giantswarm/k8smetadata/pkg/annotation"
 	"github.com/giantswarm/k8smetadata/pkg/label"
 	security "github.com/giantswarm/organization-operator/api/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	clientgofake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -741,7 +738,7 @@ func TestReconcile(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.Name, func(t *testing.T) {
-			r, k8sClientFake := newTestReconciler(t, tc.Template, tc.Organizations, tc.ExtraObjects, interceptor.Funcs{})
+			r, fakeClient := newTestReconciler(t, tc.Template, tc.Organizations, tc.ExtraObjects, interceptor.Funcs{})
 			ctx := context.Background()
 			_, err := r.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: tc.Template.Name},
@@ -755,7 +752,7 @@ func TestReconcile(t *testing.T) {
 
 			if tc.expectedRoleBindings != nil {
 				roleBindingList := &rbacv1.RoleBindingList{}
-				if err := k8sClientFake.CtrlClient().List(ctx, roleBindingList); err != nil {
+				if err := fakeClient.List(ctx, roleBindingList); err != nil {
 					t.Fatalf("failed to get role bindings: %s", err)
 				}
 				roleBindingsShouldEqual(t, tc.expectedRoleBindings, roleBindingList.Items)
@@ -763,7 +760,7 @@ func TestReconcile(t *testing.T) {
 
 			if tc.expectedStatus != nil {
 				result := &v1alpha1.RoleBindingTemplate{}
-				if err := k8sClientFake.CtrlClient().Get(ctx, types.NamespacedName{Name: tc.Template.Name}, result); err != nil {
+				if err := fakeClient.Get(ctx, types.NamespacedName{Name: tc.Template.Name}, result); err != nil {
 					t.Fatalf("failed to get template: %v", err)
 				}
 				if tc.expectedStatus.ProvisionedNamespaces != nil {
@@ -995,21 +992,15 @@ func TestReconcileEvents(t *testing.T) {
 	}
 }
 
-// newTestReconciler builds a RoleBindingTemplateReconciler backed by fake clients.
-// organizations are turned into Organization objects and org-<name> namespaces.
+// newTestReconciler builds a RoleBindingTemplateReconciler backed by a fake client.
+// organizations are turned into Organization objects.
 // interceptors allow injecting errors into specific client operations.
-func newTestReconciler(t *testing.T, template *v1alpha1.RoleBindingTemplate, organizations []string, extraObjects []runtime.Object, funcs interceptor.Funcs) (*RoleBindingTemplateReconciler, *k8sclienttest.Clients) {
+func newTestReconciler(t *testing.T, template *v1alpha1.RoleBindingTemplate, organizations []string, extraObjects []runtime.Object, funcs interceptor.Funcs) (*RoleBindingTemplateReconciler, client.Client) {
 	t.Helper()
 
 	objects := []runtime.Object{template}
-	namespaces := []runtime.Object{
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "example"}},
-	}
 	for _, org := range organizations {
 		objects = append(objects, getTestOrganization(org))
-		namespaces = append(namespaces, &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{Name: "org-" + org},
-		})
 	}
 	objects = append(objects, extraObjects...)
 
@@ -1028,17 +1019,12 @@ func newTestReconciler(t *testing.T, template *v1alpha1.RoleBindingTemplate, org
 		WithInterceptorFuncs(funcs).
 		Build()
 
-	k8sClientFake := k8sclienttest.NewClients(k8sclienttest.ClientsConfig{
-		CtrlClient: ctrlClient,
-		K8sClient:  clientgofake.NewSimpleClientset(namespaces...),
-	})
-
 	r := &RoleBindingTemplateReconciler{
-		Client:   k8sClientFake.CtrlClient(),
-		Scheme:   k8sClientFake.CtrlClient().Scheme(),
+		Client:   ctrlClient,
+		Scheme:   ctrlClient.Scheme(),
 		Recorder: events.NewFakeRecorder(100),
 	}
-	return r, k8sClientFake
+	return r, ctrlClient
 }
 
 func getTestOrganization(name string) *security.Organization {
