@@ -13,7 +13,7 @@ The rbac-operator handles several key aspects of RBAC management:
 - Creates and maintains ClusterRoles with specific permissions
 - Manages RoleBindings and ClusterRoleBindings for customer and Giant Swarm admin groups
 - Creates ServiceAccounts for automation purposes
-- Provides access to organization namespaces, cluster namespaces, and their resources
+- Provides access to organization namespaces and their resources
 - Supports integration with external identity providers through OIDC
 - Manages Flux-related permissions for GitOps workflows
 
@@ -24,10 +24,9 @@ The rbac-operator consists of multiple controllers, each responsible for managin
 1. **DefaultRBAC Controllers** - Manage the RBAC the operator always provides, independent of organizations:
    - the static objects: the global ClusterRoles, the automation ServiceAccount, the access group bindings and the Flux RoleBindingTemplates
    - the `read-all` ClusterRole, built from the resource types the API server serves, and the UI labels on built-in ClusterRoles such as `cluster-admin`
-2. **ClusterNamespace Controller** - Handles RBAC resources for cluster namespaces
-3. **RBAC Controller** - Creates and maintains organization-specific RBAC resources
-4. **Crossplane Controller** - Manages permissions for Crossplane resources
-5. **RoleBindingTemplate Controller** - Supports templating of role bindings across multiple namespaces
+2. **RBAC Controller** - Creates and maintains organization-specific RBAC resources
+3. **Crossplane Controller** - Manages permissions for Crossplane resources
+4. **RoleBindingTemplate Controller** - Supports templating of role bindings across multiple namespaces
 
 ## Features
 
@@ -45,7 +44,6 @@ The operator manages permissions at different scopes:
 
 - Cluster-wide permissions (ClusterRoles and ClusterRoleBindings)
 - Organization namespace permissions
-- Cluster namespace permissions
 - Default namespace permissions
 
 ### Provider-specific resources
