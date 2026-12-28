@@ -95,10 +95,10 @@ rules:
   - rbac.authorization.k8s.io
   resources:
   - clusterroles
-  - roles
   verbs:
   - bind
   - create
+  - delete
   - escalate
   - get
   - list
@@ -117,6 +117,19 @@ rules:
   - rolebindings
   verbs:
   - '*'
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - roles
+  verbs:
+  - bind
+  - create
+  - escalate
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - security.giantswarm.io
   resources:

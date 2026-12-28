@@ -37,21 +37,10 @@ func objectKeyPredicate[T client.Object](objs []T) predicate.Predicate {
 	})
 }
 
-// subjectsFromRBsWithClusterRoleRef returns the unique subjects of the
-// RoleBindings that reference the given ClusterRole.
-func subjectsFromRBsWithClusterRoleRef(rbs []rbacv1.RoleBinding, clusterRoleName string) []rbacv1.Subject {
-	return uniqueSubjectsFromRBs(rbs, func(rb rbacv1.RoleBinding) bool {
-		return rb.RoleRef.Kind == "ClusterRole" && rb.RoleRef.Name == clusterRoleName
-	})
-}
-
-func uniqueSubjectsFromRBs(rbs []rbacv1.RoleBinding, rbFilter func(rbacv1.RoleBinding) bool) []rbacv1.Subject {
+func uniqueSubjectsFromRBs(rbs []rbacv1.RoleBinding) []rbacv1.Subject {
 	seen := map[string]struct{}{}
 	var out []rbacv1.Subject
 	for _, rb := range rbs {
-		if rbFilter != nil && !rbFilter(rb) {
-			continue
-		}
 		for _, s := range rb.Subjects {
 			k := fmt.Sprintf("%s/%s/%s", s.Kind, s.Namespace, s.Name)
 			if _, ok := seen[k]; !ok {

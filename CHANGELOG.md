@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Upgrade the kubebuilder scaffold to v4.15.0. The main package moves to `cmd/main.go`, the CRD to `config/crd/bases`, and `make manifests` also writes the ClusterRole generated from the RBAC markers to `config/rbac/role.yaml`.
 
+### Removed
+
+- Remove the cluster namespace controller. It managed RBAC in namespaces labelled with both an organization and a cluster, which are no longer created.
+- Remove the `read-in-cluster-ns` and `write-in-cluster-ns` ClusterRoles, and the `cluster-ns-organization-<organization>-read` and `cluster-ns-organization-<organization>-write` RoleBindings in organization namespaces. They only granted access through the cluster namespace controller. Existing ones are deleted.
+
 ## [1.4.0] - 2026-11-27
 
 ### Added
