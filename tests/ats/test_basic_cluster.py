@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import List
 import logging
 
@@ -13,6 +14,7 @@ TIMEOUT: int = 60
 
 DEPLOYMENT_NAMES = ["rbac-operator"]
 NAMESPACE_NAME = "default"
+CRD_PATH = Path(__file__).resolve().parents[2] / "config/crd/bases/auth.giantswarm.io_rolebindingtemplates.yaml"
 
 
 @pytest.mark.smoke
@@ -26,7 +28,7 @@ def app_deployments(kube_cluster: Cluster) -> List[pykube.Deployment]:
     if kube_cluster.kube_client is None:
         raise Exception("kube_client is None")
     LOGGER.info("Installing crd")
-    kube_cluster.kubectl("apply", filename="https://raw.githubusercontent.com/giantswarm/rbac-operator/main/config/crd/auth.giantswarm.io_rolebindingtemplates.yaml", output_format="json")
+    kube_cluster.kubectl("apply", filename=str(CRD_PATH), output_format="json")
     kube_cluster.kubectl("apply", filename="https://raw.githubusercontent.com/giantswarm/organization-operator/refs/heads/main/config/crd/bases/security.giantswarm.io_organizations.yaml", output_format="json")
     LOGGER.info("Installed crd")
     deployments = wait_for_deployments_to_run(
