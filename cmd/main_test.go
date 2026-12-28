@@ -172,4 +172,7 @@ func TestMetricsOptions(t *testing.T) {
 	if m.BindAddress != ":8443" || !m.SecureServing || m.CertDir != "/certs" || m.CertName != "tls.crt" || m.KeyName != "tls.key" {
 		t.Errorf("got %+v", m)
 	}
+	if m.FilterProvider == nil {
+		t.Error("expected secure metrics to require authentication and authorization")
+	}
 }

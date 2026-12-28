@@ -18,6 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
@@ -34,6 +35,7 @@ type options struct {
 	metricsCertKey  string
 	probeAddr       string
 	pprofAddr       string
+	leaderElect     bool
 
 	kubernetesAddress   string
 	kubernetesInCluster bool
@@ -84,6 +86,8 @@ func parseOptions(fs *flag.FlagSet, args []string) (options, error) {
 	fs.StringVar(&o.metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	fs.StringVar(&o.probeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
 	fs.StringVar(&o.pprofAddr, "pprof-bind-address", "", "The address the pprof debug endpoint binds to. Empty disables it.")
+	fs.BoolVar(&o.leaderElect, "leader-elect", false,
+		"Enable leader election for controller manager. Enabling this will ensure there is only one active controller manager.")
 	fs.StringVar(&o.kubernetesAddress, "kubernetes-address", "",
 		"Address of the Kubernetes API server. Used when neither --kubeconfig nor --kubernetes-in-cluster is set.")
 	fs.BoolVar(&o.kubernetesInCluster, "kubernetes-in-cluster", false,
@@ -133,13 +137,19 @@ func (o options) restConfig(kubeconfig string) (*rest.Config, error) {
 }
 
 func (o options) metricsOptions() metricsserver.Options {
-	return metricsserver.Options{
+	m := metricsserver.Options{
 		BindAddress:   o.metricsAddr,
 		SecureServing: o.metricsSecure,
 		CertDir:       o.metricsCertPath,
 		CertName:      o.metricsCertName,
 		KeyName:       o.metricsCertKey,
 	}
+	if o.metricsSecure {
+		// Only authenticated and authorized clients may read the metrics. The
+		// RBAC for it is in config/rbac.
+		m.FilterProvider = filters.WithAuthenticationAndAuthorization
+	}
+	return m
 }
 
 func printVersion() {
@@ -192,6 +202,8 @@ func run() error {
 		Metrics:                o.metricsOptions(),
 		HealthProbeBindAddress: o.probeAddr,
 		PprofBindAddress:       o.pprofAddr,
+		LeaderElection:         o.leaderElect,
+		LeaderElectionID:       "rbac-operator.giantswarm.io",
 	})
 	if err != nil {
 		return fmt.Errorf("creating manager: %w", err)
