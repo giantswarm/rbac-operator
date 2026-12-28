@@ -54,6 +54,8 @@ spec:
           args:
             - --metrics-bind-address=:8000
             - --health-probe-bind-address=:8081
+            - --pprof-bind-address=127.0.0.1:6060
+            - --kubernetes-in-cluster=true
             - {{ printf "--provider=%s" .Values.provider | quote }}
             {{- with .Values.oidc.customer }}
             {{- range concat (.write_all_groups | default list) (list .write_all_group) | compact | uniq }}
