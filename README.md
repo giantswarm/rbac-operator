@@ -58,7 +58,7 @@ If `--provider` is not set or is set to a non-`capa` value, these resources are 
 
 ## Configuration
 
-The rbac-operator can be configured using the following settings:
+The rbac-operator can be configured using the following settings. See [docs/configuration.md](docs/configuration.md) for the command line flags they map to.
 
 ### Helm values
 

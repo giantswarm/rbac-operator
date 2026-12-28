@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Upgrade the kubebuilder scaffold to v4.15.0. The main package moves to `cmd/main.go`, the CRD to `config/crd/bases`, and `make manifests` also writes the ClusterRole generated from the RBAC markers to `config/rbac/role.yaml`.
+- Run all controllers on controller-runtime instead of operatorkit and microkit. The Helm values are unchanged.
+- Pass the configuration as command line flags instead of a config file. The chart no longer creates a ConfigMap.
+- Serve the health probes on port 8081. Metrics stay on port 8000 at `/metrics`, but are controller-runtime's metrics: the `operatorkit_*` metrics are gone.
+- Remove the finalizers that the operatorkit controllers added to namespaces, ClusterRoles and RoleBindingTemplates.
 
 ### Removed
 
