@@ -83,6 +83,12 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, fmt.Errorf("reconciling shared automation RBAC: %w", err)
 	}
 
+	// Deleting them enqueues the namespace again, and that pass no longer
+	// counts their subjects as members.
+	if err := r.deleteClusterNamespaceAccess(ctx, ns); err != nil {
+		return ctrl.Result{}, fmt.Errorf("deleting cluster namespace access: %w", err)
+	}
+
 	rbs := &rbacv1.RoleBindingList{}
 	if err := r.List(ctx, rbs, client.InNamespace(ns.Name)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("listing RoleBindings: %w", err)
@@ -94,15 +100,10 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			return (s.Kind == rbacv1.UserKind || s.Kind == rbacv1.GroupKind) && s.Name != ""
 		})
 	})
-	members := uniqueSubjectsFromRBs(rbs.Items, nil)
-	readers := subjectsFromRBsWithClusterRoleRef(rbs.Items, pkgkey.DefaultReadAllPermissionsName)
-	writers := subjectsFromRBsWithClusterRoleRef(rbs.Items, pkgkey.ClusterAdminClusterRoleName)
+	members := uniqueSubjectsFromRBs(rbs.Items)
 
 	if err := r.ensureMemberReadAccess(ctx, ns, members); err != nil {
 		return ctrl.Result{}, fmt.Errorf("reconciling member read access: %w", err)
-	}
-	if err := r.ensureClusterNamespaceAccess(ctx, ns, readers, writers); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reconciling cluster namespace access: %w", err)
 	}
 
 	return ctrl.Result{}, nil
@@ -401,48 +402,21 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 	return nil
 }
 
-// ensureClusterNamespaceAccess gives subjects with read-all access to the org
-// namespace read access, and subjects with cluster-admin access write access
-// to resources in the organization's cluster namespaces.
-func (r *OrgNamespaceReconciler) ensureClusterNamespaceAccess(ctx context.Context, ns *corev1.Namespace, readers, writers []rbacv1.Subject) error {
+// deleteClusterNamespaceAccess deletes the RoleBindings that granted access to
+// the organization's cluster namespaces. Their subjects would otherwise keep
+// counting as organization members after the bindings they came from are gone.
+// TODO: Remove once every installation runs a release that has deleted them.
+func (r *OrgNamespaceReconciler) deleteClusterNamespaceAccess(ctx context.Context, ns *corev1.Namespace) error {
 	org := pkgkey.OrganizationName(ns.Name)
-
-	readClusterNamespaceRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
-		Name: pkgkey.OrganizationReadClusterNamespaceRoleBindingName(org), Namespace: ns.Name,
-	}}
-	_, err := ctrl.CreateOrUpdate(ctx, r.Client, readClusterNamespaceRB, func() error {
-		metav1.SetMetaDataLabel(&readClusterNamespaceRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
-		readClusterNamespaceRB.Subjects = readers
-		// NOTE: ClusterRole is provisioned by default-namespace controller
-		readClusterNamespaceRB.RoleRef = rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "ClusterRole",
-			Name:     pkgkey.ReadClusterNamespaceAppsRole,
+	for _, name := range []string{
+		pkgkey.OrganizationReadClusterNamespaceRoleBindingName(org),
+		pkgkey.OrganizationWriteClusterNamespaceRoleBindingName(org),
+	} {
+		rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns.Name}}
+		if err := deleteIfExists(ctx, r.Client, rb); err != nil {
+			return fmt.Errorf("deleting RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
 		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("creating or updating RoleBinding %s/%s: %w", readClusterNamespaceRB.Namespace, readClusterNamespaceRB.Name, err)
 	}
-
-	writeClusterNamespaceRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
-		Name: pkgkey.OrganizationWriteClusterNamespaceRoleBindingName(org), Namespace: ns.Name,
-	}}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, writeClusterNamespaceRB, func() error {
-		metav1.SetMetaDataLabel(&writeClusterNamespaceRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
-		writeClusterNamespaceRB.Subjects = writers
-		// NOTE: ClusterRole is provisioned by default-namespace controller
-		writeClusterNamespaceRB.RoleRef = rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "ClusterRole",
-			Name:     pkgkey.WriteClusterNamespaceAppsRole,
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("creating or updating RoleBinding %s/%s: %w", writeClusterNamespaceRB.Namespace, writeClusterNamespaceRB.Name, err)
-	}
-
 	return nil
 }
 

@@ -13,6 +13,11 @@ import (
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
 )
 
+// obsoleteClusterRoles were created by earlier releases and are deleted.
+// They granted access to apps in cluster namespaces, which no longer exist.
+// TODO: Remove once every installation runs a release that has deleted them.
+var obsoleteClusterRoles = []string{"read-in-cluster-ns", "write-in-cluster-ns"}
+
 // staticRBACSet holds the static default RBAC, one slice per type, in the
 // order Helm installs them. Reconcile follows it.
 type staticRBACSet struct {
@@ -145,23 +150,6 @@ func (r *DefaultRBACStaticReconciler) staticRBACObjects() staticRBACSet {
 			},
 			Rules: []rbacv1.PolicyRule{
 				{APIGroups: []string{"release.giantswarm.io"}, Resources: []string{"releases"}, Verbs: []string{"get", "list", "watch"}},
-			},
-		},
-		// No rules, only used as the role reference of RoleBindings in
-		// organization namespaces, which the cluster namespace controller
-		// turns into access to cluster namespace apps.
-		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        pkgkey.ReadClusterNamespaceAppsRole,
-				Labels:      map[string]string{k8smetadata.DisplayInUserInterface: "true"},
-				Annotations: map[string]string{annotation.Notes: "If referenced within an organization namespace, grants read-only (get, list, watch) permissions to app resources in cluster namespaces belonging to the organization."},
-			},
-		},
-		{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        pkgkey.WriteClusterNamespaceAppsRole,
-				Labels:      map[string]string{k8smetadata.DisplayInUserInterface: "true"},
-				Annotations: map[string]string{annotation.Notes: "If referenced within an organization namespace, grants read and write permissions to app resources in cluster namespaces belonging to the organization."},
 			},
 		},
 	}

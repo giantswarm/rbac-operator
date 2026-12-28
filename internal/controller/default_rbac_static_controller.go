@@ -36,7 +36,7 @@ type DefaultRBACStaticReconciler struct {
 }
 
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterroles,verbs=get;list;watch;create;update;patch;bind;escalate
+// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterroles,verbs=get;list;watch;create;update;patch;delete;bind;escalate
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=roles,verbs=get;list;watch;create;update;patch;bind;escalate
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=rolebindings,verbs=get;list;watch;create;update;patch
@@ -71,6 +71,13 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("ClusterRole %s: %w", desired.Name, err))
+		}
+	}
+
+	for _, name := range obsoleteClusterRoles {
+		cr := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if err := deleteIfExists(ctx, r.Client, cr); err != nil {
+			errs = append(errs, fmt.Errorf("deleting ClusterRole %s: %w", name, err))
 		}
 	}
 

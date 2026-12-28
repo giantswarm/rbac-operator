@@ -10,18 +10,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func NewClusterNamespace(name, organization string) *corev1.Namespace {
-	return &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{
-				k8smetadata.Cluster:      name,
-				k8smetadata.Organization: organization,
-			},
-			Name: name,
-		},
-	}
-}
-
 func NewGenericNamespace(name string) *corev1.Namespace {
 	return &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{

@@ -2,11 +2,13 @@ package controller
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -37,21 +39,10 @@ func objectKeyPredicate[T client.Object](objs []T) predicate.Predicate {
 	})
 }
 
-// subjectsFromRBsWithClusterRoleRef returns the unique subjects of the
-// RoleBindings that reference the given ClusterRole.
-func subjectsFromRBsWithClusterRoleRef(rbs []rbacv1.RoleBinding, clusterRoleName string) []rbacv1.Subject {
-	return uniqueSubjectsFromRBs(rbs, func(rb rbacv1.RoleBinding) bool {
-		return rb.RoleRef.Kind == "ClusterRole" && rb.RoleRef.Name == clusterRoleName
-	})
-}
-
-func uniqueSubjectsFromRBs(rbs []rbacv1.RoleBinding, rbFilter func(rbacv1.RoleBinding) bool) []rbacv1.Subject {
+func uniqueSubjectsFromRBs(rbs []rbacv1.RoleBinding) []rbacv1.Subject {
 	seen := map[string]struct{}{}
 	var out []rbacv1.Subject
 	for _, rb := range rbs {
-		if rbFilter != nil && !rbFilter(rb) {
-			continue
-		}
 		for _, s := range rb.Subjects {
 			k := fmt.Sprintf("%s/%s/%s", s.Kind, s.Namespace, s.Name)
 			if _, ok := seen[k]; !ok {
@@ -75,4 +66,17 @@ func sortSubjects(subjects []rbacv1.Subject) {
 			cmp.Compare(a.Name, b.Name),
 		)
 	})
+}
+
+// deleteIfExists deletes obj, identified by its name and namespace. It reads
+// obj first, which the manager's client serves from its cache, so it sends a
+// delete request only when obj exists.
+func deleteIfExists(ctx context.Context, c client.Client, obj client.Object) error {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	return client.IgnoreNotFound(c.Delete(ctx, obj))
 }
