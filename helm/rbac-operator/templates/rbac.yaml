@@ -4,100 +4,17 @@ metadata:
   name: {{ include "resource.default.name" . }}
   labels:
     {{- include "labels.common" . | nindent 4 }}
+{{- /*
+The rules come from config/rbac/role.yaml, which controller-gen generates from the
++kubebuilder:rbac markers. The chart reaches it through the files/role.yaml symlink,
+so the operator's permissions are defined only by the markers.
+*/}}
+{{- $role := .Files.Get "files/role.yaml" | fromYaml }}
+{{- if not $role.rules }}
+{{- fail "no rules found in files/role.yaml: the symlink to config/rbac/role.yaml was not followed" }}
+{{- end }}
 rules:
-  - apiGroups:
-      - ""
-    resources:
-      - namespaces
-    verbs:
-      - "*"
-  - apiGroups:
-      - ""
-    resources:
-      - namespaces/finalizers
-    verbs:
-      - update
-  - apiGroups:
-      - ""
-    resources:
-      - serviceaccounts
-    verbs:
-      - create
-      - get
-      - list
-      - patch
-      - update
-      - delete
-      - watch
-  - apiGroups:
-      - "security.giantswarm.io"
-    resources:
-      - organizations
-      - organizations/status
-    verbs:
-      - get
-      - list
-      - watch
-  - apiGroups:
-      - "auth.giantswarm.io"
-    resources:
-      - rolebindingtemplates
-      - rolebindingtemplates/status
-    verbs:
-      - create
-      - get
-      - list
-      - patch
-      - update
-      - delete
-      - watch
-  - apiGroups:
-      - "rbac.authorization.k8s.io"
-    resources:
-      - roles
-      - rolebindings
-      - clusterroles
-      - clusterrolebindings
-    verbs:
-      - '*'
-  - apiGroups:
-      - "rbac.authorization.k8s.io"
-    resources:
-      - clusterroles/finalizers
-    verbs:
-      - update
-  - apiGroups:
-      - apiextensions.k8s.io
-    resources:
-      - customresourcedefinitions
-    verbs:
-      - "*"
-  - apiGroups:
-      - apiregistration.k8s.io
-    resources:
-      - apiservices
-    verbs:
-      - get
-      - list
-      - watch
-  - nonResourceURLs:
-      - "/"
-      - "/healthz"
-    verbs:
-      - get
-  - apiGroups:
-      - auth.giantswarm.io
-    resources:
-      - rolebindingtemplates/finalizers
-    verbs:
-      - update
-  - apiGroups:
-      - events.k8s.io
-    resources:
-      - events
-    verbs:
-      - create
-      - patch
+  {{- toYaml $role.rules | nindent 2 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
