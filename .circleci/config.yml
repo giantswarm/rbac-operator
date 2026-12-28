@@ -9,6 +9,7 @@ workflows:
         context: architect
         name: go-build
         binary: rbac-operator
+        path: ./cmd
         filters:
           tags:
             only: /^v.*/
