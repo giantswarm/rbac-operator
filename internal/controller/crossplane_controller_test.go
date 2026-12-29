@@ -132,7 +132,8 @@ func Test_Reconcile(t *testing.T) {
 
 // The subjects must be in a stable order, otherwise CreateOrUpdate rewrites the
 // ClusterRoleBinding on every reconcile.
-func Test_BuildSubjectsIsSorted(t *testing.T) {
+// Subjects are sorted and leave out namespaces that are being deleted.
+func Test_BuildSubjects(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -143,9 +144,13 @@ func Test_BuildSubjectsIsSorted(t *testing.T) {
 			Labels: map[string]string{label.Organization: name},
 		}}
 	}
+	now := metav1.Now()
+	terminatingNS := orgNS("org-terminating")
+	terminatingNS.DeletionTimestamp = &now
+	terminatingNS.Finalizers = []string{"test/finalizer"}
 	r := &CrossplaneReconciler{
 		Client: clientfake.NewClientBuilder().WithScheme(scheme).
-			WithObjects(orgNS("org-b"), orgNS("org-a")).Build(),
+			WithObjects(orgNS("org-b"), orgNS("org-a"), terminatingNS).Build(),
 		CustomerAdminGroups: []rbacv1.Subject{
 			{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "z-admins"},
 			{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "a-admins"},
