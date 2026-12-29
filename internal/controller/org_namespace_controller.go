@@ -32,8 +32,6 @@ type OrgNamespaceReconciler struct {
 
 	// WriteAllCustomerSubjects are the RBAC subjects that receive write-all access in org namespaces.
 	WriteAllCustomerSubjects []rbacv1.Subject
-	// ReadAllCustomerSubjects are the RBAC subjects that receive read-all access in org namespaces.
-	ReadAllCustomerSubjects []rbacv1.Subject
 }
 
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch

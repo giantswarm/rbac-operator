@@ -214,7 +214,6 @@ func main() {
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
 		WriteAllCustomerSubjects: writeAllCustomerGroups.subjects(),
-		ReadAllCustomerSubjects:  readAllCustomerGroups.subjects(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "orgnamespace")
 		os.Exit(1)
