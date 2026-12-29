@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/giantswarm/rbac-operator/internal/controller"
@@ -201,6 +203,56 @@ func TestOrgNamespaceReconciler_WritePolicyExceptions_MissingNamespace(t *testin
 
 	checkNotFound(t, c, &rbacv1.Role{}, pkgkey.WritePolicyExceptionsPermissionsName, pkgkey.PolicyExceptionsNamespaceName)
 	checkNotFound(t, c, &rbacv1.RoleBinding{}, pkgkey.WritePolicyExceptionsPermissionsName, pkgkey.PolicyExceptionsNamespaceName)
+
+	// Nothing watches the namespace, so the periodic reconcile has to pick it up.
+	if err := c.Create(t.Context(), genericNamespace(pkgkey.PolicyExceptionsNamespaceName)); err != nil {
+		t.Fatal(err)
+	}
+	reconcileNamespace(t, r, "org-customer")
+	checkRole(t, c, pkgkey.WritePolicyExceptionsPermissionsName, pkgkey.PolicyExceptionsNamespaceName, expectedWritePolicyExceptionsRules)
+}
+
+// The shared Roles and RoleBindings aren't watched, so org namespaces have to be
+// reconciled periodically.
+func TestOrgNamespaceReconciler_Requeues(t *testing.T) {
+	r, _ := newOrgNamespaceReconciler(t, nil, orgNamespace("customer"))
+
+	result, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "org-customer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter <= 0 {
+		t.Fatalf("expected a requeue, got %v", result)
+	}
+}
+
+// A failing step must not keep the later ones from running.
+func TestOrgNamespaceReconciler_ContinuesAfterFailedStep(t *testing.T) {
+	r, c := newOrgNamespaceReconciler(t, []rbacv1.Subject{{Kind: "Group", Name: "customer-admins"}},
+		orgNamespace("customer"),
+		inputRoleBinding("org-customer", "devs", roleRef("Role", "something"), rbacv1.Subject{Kind: "Group", Name: "devs"}),
+	)
+	failing := []string{pkgkey.WriteAllCustomerGroupRoleBindingName(), pkgkey.AutomationServiceAccountName, pkgkey.PatchChartsPermissionsName}
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if slices.Contains(failing, obj.GetName()) {
+				return fmt.Errorf("rejected %s", obj.GetName())
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "org-customer"}})
+	if err == nil {
+		t.Fatal("expected the failed writes to be reported")
+	}
+	for _, name := range failing {
+		if !strings.Contains(err.Error(), "rejected "+name) {
+			t.Errorf("expected the failed write of %s to be reported, got %v", name, err)
+		}
+	}
+	checkClusterRoleBinding(t, c, pkgkey.OrganizationReadReleasesClusterRoleBindingName("customer"),
+		roleRef("ClusterRole", pkgkey.ReadReleasesRole), []rbacv1.Subject{{Kind: "Group", Name: "devs"}})
 }
 
 // Ported from the EnsureDeleted tests in

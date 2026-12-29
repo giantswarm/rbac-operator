@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +26,12 @@ import (
 	pkglabel "github.com/giantswarm/rbac-operator/pkg/label"
 	"github.com/giantswarm/rbac-operator/pkg/project"
 )
+
+// sharedRBACResyncPeriod is how often an org namespace is reconciled without an
+// event. The Roles and RoleBindings that all orgs share live in namespaces that
+// aren't watched, so this is what reverts changes to them and creates them in
+// namespaces that appear later.
+const sharedRBACResyncPeriod = 5 * time.Minute
 
 // OrgNamespaceReconciler manages RBAC resources in namespaces that belong to an organization.
 type OrgNamespaceReconciler struct {
@@ -63,33 +71,54 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, nil
 	}
 
+	// The steps below don't depend on each other's success. Every step is tried,
+	// so one failing write does not keep the others from being reconciled, and
+	// all failures are returned together.
+	var errs []error
+
 	// Must run before the RoleBindings are listed below, so the customer-admin
 	// subjects count as members and writers in the same pass.
 	if err := r.ensureCustomerAdminAccess(ctx, ns); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reconciling customer-admin access: %w", err)
+		errs = append(errs, fmt.Errorf("reconciling customer-admin access: %w", err))
 	}
 
 	// TODO: Preserved from old controller, might not be required
 	if !pkgkey.IsOrgNamespace(ns.Name) {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, errors.Join(errs...)
 	}
 
 	if err := r.ensureAutomationControlledRBAC(ctx, ns); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reconciling automation RBAC: %w", err)
+		errs = append(errs, fmt.Errorf("reconciling automation RBAC: %w", err))
 	}
 	if err := r.ensureAutomationSharedRBAC(ctx); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reconciling shared automation RBAC: %w", err)
+		errs = append(errs, fmt.Errorf("reconciling shared automation RBAC: %w", err))
 	}
 
 	// Deleting them enqueues the namespace again, and that pass no longer
 	// counts their subjects as members.
 	if err := r.deleteClusterNamespaceAccess(ctx, ns); err != nil {
-		return ctrl.Result{}, fmt.Errorf("deleting cluster namespace access: %w", err)
+		errs = append(errs, fmt.Errorf("deleting cluster namespace access: %w", err))
 	}
 
+	// Members come from the RoleBindings that exist, so this is correct even
+	// when a step above failed. The retry picks up what is missing.
+	if err := r.reconcileMemberReadAccess(ctx, ns); err != nil {
+		errs = append(errs, fmt.Errorf("reconciling member read access: %w", err))
+	}
+
+	if err := errors.Join(errs...); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return ctrl.Result{RequeueAfter: sharedRBACResyncPeriod}, nil
+}
+
+// reconcileMemberReadAccess collects the members of the org namespace from its
+// RoleBindings and gives them read access.
+func (r *OrgNamespaceReconciler) reconcileMemberReadAccess(ctx context.Context, ns *corev1.Namespace) error {
 	rbs := &rbacv1.RoleBindingList{}
 	if err := r.List(ctx, rbs, client.InNamespace(ns.Name)); err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing RoleBindings: %w", err)
+		return fmt.Errorf("listing RoleBindings: %w", err)
 	}
 	// HACK: Keep only RoleBindings with at least one named User or Group subject.
 	// Kept RoleBindings contribute all their subjects, ServiceAccounts included.
@@ -98,13 +127,7 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			return (s.Kind == rbacv1.UserKind || s.Kind == rbacv1.GroupKind) && s.Name != ""
 		})
 	})
-	members := uniqueSubjectsFromRBs(rbs.Items)
-
-	if err := r.ensureMemberReadAccess(ctx, ns, members); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reconciling member read access: %w", err)
-	}
-
-	return ctrl.Result{}, nil
+	return r.ensureMemberReadAccess(ctx, ns, uniqueSubjectsFromRBs(rbs.Items))
 }
 
 // ensureAutomationControlledRBAC creates the automation ServiceAccount in the org
@@ -242,10 +265,10 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 	for _, namespace := range pkgkey.WritePolicyExceptionsNamespaces {
 		// The `policy-exceptions` namespace is created by the policy apps and is
 		// absent on clusters which don't run them, so skip namespaces that don't
-		// exist instead of failing the whole reconciliation.
+		// exist instead of failing the whole reconciliation. When it is created
+		// later, the periodic reconcile picks it up.
 		ns := &corev1.Namespace{}
 		if err := r.Get(ctx, types.NamespacedName{Name: namespace}, ns); err != nil {
-			// TODO: Currently it will not reconcile if the namespace is created later until some other event triggers a reconcile
 			if apierrors.IsNotFound(err) {
 				continue
 			}
