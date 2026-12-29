@@ -39,6 +39,14 @@
                 }
             }
         },
+        "leaderElection": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                }
+            }
+        },
         "logging": {
             "type": "object",
             "properties": {

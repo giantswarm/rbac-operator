@@ -1,5 +1,9 @@
 provider: ""
 
+leaderElection:
+  # -- Elect a leader, so only one operator pod reconciles at a time.
+  enabled: true
+
 metrics:
   # -- Port of the metrics endpoint.
   port: 8000

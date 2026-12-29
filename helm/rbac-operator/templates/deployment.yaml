@@ -52,6 +52,7 @@ spec:
             {{- end }}
           image: "{{ .Values.registry.domain }}/{{ .Values.image.name }}:{{ .Chart.AppVersion }}"
           args:
+            - {{ printf "--leader-elect=%t" .Values.leaderElection.enabled | quote }}
             - {{ printf "--metrics-bind-address=:%v" .Values.metrics.port | quote }}
             {{- /* Prometheus scrapes the metrics over plain HTTP. */}}
             - --metrics-secure=false
