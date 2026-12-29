@@ -50,7 +50,7 @@ securityContext:
   seccompProfile:
     type: RuntimeDefault
 
-serviceMonitor:
+podMonitor:
   enabled: true
   # -- (duration) Prometheus scrape interval.
   interval: "60s"
