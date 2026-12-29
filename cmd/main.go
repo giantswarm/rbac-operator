@@ -38,6 +38,7 @@ import (
 
 	authv1alpha1 "github.com/giantswarm/rbac-operator/api/v1alpha1"
 	"github.com/giantswarm/rbac-operator/internal/controller"
+	"github.com/giantswarm/rbac-operator/pkg/project"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -251,7 +252,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("Starting manager")
+	setupLog.Info("Starting manager", "version", project.Version())
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
