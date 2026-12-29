@@ -157,7 +157,7 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 					Namespace: ns,
 				},
 			}
-			if err = r.Delete(ctx, rb); client.IgnoreNotFound(err) != nil {
+			if err = deleteIfExists(ctx, r.Client, rb); err != nil {
 				log.Error(err, errDeleteRB, "namespace", ns, "rolebinding", rb.Name)
 				r.Recorder.Eventf(template, rb, corev1.EventTypeWarning, reasonRoleBindingDeleteFailed, actionDeleteRoleBinding,
 					"failed to remove out-of-scope RoleBinding %s from namespace %s: %v", rb.Name, ns, err)
@@ -176,7 +176,7 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 			log.Info("removing RoleBinding due to empty subjects after cleaning", "namespace", ns, "rolebinding", rolebinding.Name)
 			r.Recorder.Eventf(template, rolebinding, corev1.EventTypeNormal, reasonNamespaceSkipped, actionProvisionRoleBinding,
 				"namespace %s skipped: all subjects were filtered out", ns)
-			if err = r.Delete(ctx, rolebinding); client.IgnoreNotFound(err) != nil {
+			if err = deleteIfExists(ctx, r.Client, rolebinding); err != nil {
 				log.Error(err, errDeleteRB, "namespace", ns, "rolebinding", rolebinding.Name)
 				r.Recorder.Eventf(template, rolebinding, corev1.EventTypeWarning, reasonRoleBindingDeleteFailed, actionDeleteRoleBinding,
 					"failed to delete RoleBinding %s in namespace %s: %v", rolebinding.Name, ns, err)

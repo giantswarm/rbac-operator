@@ -300,7 +300,7 @@ func (r *OrgNamespaceReconciler) ensureCustomerAdminAccess(ctx context.Context, 
 		Name: pkgkey.WriteAllCustomerGroupRoleBindingName(), Namespace: ns.Name,
 	}}
 	if len(r.WriteAllCustomerSubjects) == 0 || pkgkey.IsProtectedNamespace(ns.Name) {
-		if err := r.Delete(ctx, rb); client.IgnoreNotFound(err) != nil {
+		if err := deleteIfExists(ctx, r.Client, rb); err != nil {
 			return fmt.Errorf("deleting RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
 		}
 		return nil
