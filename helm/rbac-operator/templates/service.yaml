@@ -8,6 +8,6 @@ metadata:
 spec:
   ports:
   - name: http
-    port: 8000
+    port: {{ .Values.metrics.port }}
   selector:
     {{- include "labels.selector" . | nindent 4 }}

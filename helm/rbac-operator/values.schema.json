@@ -23,11 +23,35 @@
                 }
             }
         },
+        "health": {
+            "type": "object",
+            "properties": {
+                "port": {
+                    "type": "integer"
+                }
+            }
+        },
         "image": {
             "type": "object",
             "properties": {
                 "name": {
                     "type": "string"
+                }
+            }
+        },
+        "logging": {
+            "type": "object",
+            "properties": {
+                "development": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "metrics": {
+            "type": "object",
+            "properties": {
+                "port": {
+                    "type": "integer"
                 }
             }
         },

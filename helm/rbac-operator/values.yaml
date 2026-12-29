@@ -1,5 +1,17 @@
 provider: ""
 
+metrics:
+  # -- Port of the metrics endpoint.
+  port: 8000
+
+health:
+  # -- Port of the liveness and readiness probes.
+  port: 8081
+
+logging:
+  # -- Log in development mode: console format, debug level and more stack traces.
+  development: false
+
 ciliumNetworkPolicy:
   enabled: false
 
