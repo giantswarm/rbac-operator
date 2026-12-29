@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/giantswarm/k8smetadata/pkg/annotation"
 	"github.com/giantswarm/k8smetadata/pkg/label"
 	security "github.com/giantswarm/organization-operator/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
@@ -992,6 +995,248 @@ func TestReconcileEvents(t *testing.T) {
 	}
 }
 
+// getScopeTestTemplate returns a template that binds a group in all organizations.
+func getScopeTestTemplate() *v1alpha1.RoleBindingTemplate {
+	return &v1alpha1.RoleBindingTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-template", UID: "template-uid"},
+		Spec: v1alpha1.RoleBindingTemplateSpec{
+			Template: v1alpha1.RoleBindingTemplateResource{
+				Metadata: v1alpha1.RoleBindingTemplateMetadata{Name: "test-rb"},
+				RoleRef:  rbacv1.RoleRef{Name: "example", Kind: "ClusterRole"},
+				Subjects: []rbacv1.Subject{{Kind: "Group", Name: "test-group"}},
+			},
+		},
+	}
+}
+
+func reconcileTemplate(t *testing.T, r *RoleBindingTemplateReconciler, name string) {
+	t.Helper()
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: name}}); err != nil {
+		t.Fatalf("expected success, got error: %v", err)
+	}
+}
+
+func getTemplate(t *testing.T, c client.Client, name string) *v1alpha1.RoleBindingTemplate {
+	t.Helper()
+	template := &v1alpha1.RoleBindingTemplate{}
+	if err := c.Get(t.Context(), types.NamespacedName{Name: name}, template); err != nil {
+		t.Fatalf("failed to get template: %v", err)
+	}
+	return template
+}
+
+// listRoleBindings returns the RoleBindings as namespace/name -> role name.
+func listRoleBindings(t *testing.T, c client.Client) map[string]string {
+	t.Helper()
+	list := &rbacv1.RoleBindingList{}
+	if err := c.List(t.Context(), list); err != nil {
+		t.Fatalf("failed to list role bindings: %v", err)
+	}
+	got := map[string]string{}
+	for _, rb := range list.Items {
+		got[rb.Namespace+"/"+rb.Name] = rb.RoleRef.Name
+	}
+	return got
+}
+
+// rejectRoleRefChanges mimics the API server, which the fake client does not.
+func rejectRoleRefChanges(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+	if rb, ok := obj.(*rbacv1.RoleBinding); ok {
+		current := &rbacv1.RoleBinding{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(rb), current); err != nil {
+			return err
+		}
+		if current.RoleRef != rb.RoleRef {
+			return apierrors.NewInvalid(rbacv1.SchemeGroupVersion.WithKind("RoleBinding").GroupKind(), rb.Name, nil)
+		}
+	}
+	return c.Update(ctx, obj, opts...)
+}
+
+// The status must not depend on the order in which the cache lists objects.
+func TestReconcile_StableStatus(t *testing.T) {
+	reversed := false
+	funcs := interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := c.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			if namespaces, ok := list.(*corev1.NamespaceList); ok && reversed {
+				slices.Reverse(namespaces.Items)
+			}
+			return nil
+		},
+	}
+	r, c := newTestReconciler(t, getScopeTestTemplate(), []string{"b", "a", "c"}, nil, funcs)
+
+	reconcileTemplate(t, r, "test-template")
+	first := getTemplate(t, c, "test-template")
+	if want := []string{"org-a", "org-b", "org-c"}; !slices.Equal(first.Status.ProvisionedNamespaces, want) {
+		t.Fatalf("expected provisioned namespaces %v, got %v", want, first.Status.ProvisionedNamespaces)
+	}
+
+	reversed = true
+	reconcileTemplate(t, r, "test-template")
+	if second := getTemplate(t, c, "test-template"); second.ResourceVersion != first.ResourceVersion {
+		t.Fatalf("expected no status write without changes, resource version went from %s to %s", first.ResourceVersion, second.ResourceVersion)
+	}
+}
+
+func TestReconcile_RoleRefChange(t *testing.T) {
+	r, c := newTestReconciler(t, getScopeTestTemplate(), []string{"example"}, nil, interceptor.Funcs{Update: rejectRoleRefChanges})
+	reconcileTemplate(t, r, "test-template")
+
+	template := getTemplate(t, c, "test-template")
+	template.Spec.Template.RoleRef.Name = "other"
+	if err := c.Update(t.Context(), template); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTemplate(t, r, "test-template")
+
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "other"}; !maps.Equal(got, want) {
+		t.Fatalf("expected role bindings %v, got %v", want, got)
+	}
+	rb := &rbacv1.RoleBinding{}
+	if err := c.Get(t.Context(), types.NamespacedName{Namespace: "org-example", Name: "test-rb"}, rb); err != nil {
+		t.Fatal(err)
+	}
+	if !metav1.IsControlledBy(rb, template) {
+		t.Fatalf("expected the replacement to be controlled by the template, got %v", rb.OwnerReferences)
+	}
+}
+
+// A RoleBinding of someone else must not be deleted to change its roleRef.
+func TestReconcile_RoleRefChange_ForeignRoleBinding(t *testing.T) {
+	foreign := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-rb", Namespace: "org-example"},
+		RoleRef:    rbacv1.RoleRef{Name: "foreign", Kind: "ClusterRole", APIGroup: rbacv1.GroupName},
+	}
+	r, c := newTestReconciler(t, getScopeTestTemplate(), []string{"example"}, []runtime.Object{foreign}, interceptor.Funcs{Update: rejectRoleRefChanges})
+
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-template"}}); err == nil {
+		t.Fatal("expected error, got success")
+	}
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "foreign"}; !maps.Equal(got, want) {
+		t.Fatalf("expected role bindings %v, got %v", want, got)
+	}
+}
+
+func TestReconcile_Rename(t *testing.T) {
+	failCreate := false
+	funcs := interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if failCreate {
+				return apierrors.NewInternalError(fmt.Errorf("injected create error"))
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}
+	unrelated := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: "org-example"}}
+	r, c := newTestReconciler(t, getScopeTestTemplate(), []string{"example"}, []runtime.Object{unrelated}, funcs)
+	reconcileTemplate(t, r, "test-template")
+
+	template := getTemplate(t, c, "test-template")
+	template.Spec.Template.Metadata.Name = "renamed"
+	if err := c.Update(t.Context(), template); err != nil {
+		t.Fatal(err)
+	}
+
+	// The old RoleBinding stays until the new one exists.
+	failCreate = true
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-template"}}); err == nil {
+		t.Fatal("expected error, got success")
+	}
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "example", "org-example/unrelated": ""}; !maps.Equal(got, want) {
+		t.Fatalf("expected role bindings %v, got %v", want, got)
+	}
+
+	failCreate = false
+	reconcileTemplate(t, r, "test-template")
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/renamed": "example", "org-example/unrelated": ""}; !maps.Equal(got, want) {
+		t.Fatalf("expected role bindings %v, got %v", want, got)
+	}
+}
+
+// Namespaces that are being deleted keep what they have and get nothing new.
+func TestReconcile_TerminatingNamespaces(t *testing.T) {
+	template := getScopeTestTemplate()
+	terminatingNamespace := func(name string) *corev1.Namespace {
+		now := metav1.Now()
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:              name,
+			DeletionTimestamp: &now,
+			Finalizers:        []string{"test/finalizer"},
+			Labels:            map[string]string{label.Organization: "example", label.Cluster: name},
+		}}
+	}
+	existing := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "test-rb",
+			Namespace:       "bound",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(template, v1alpha1.SchemeGroupVersion.WithKind("RoleBindingTemplate"))},
+		},
+		RoleRef: rbacv1.RoleRef{Name: "example", Kind: "ClusterRole", APIGroup: rbacv1.GroupName},
+	}
+	r, c := newTestReconciler(t, template, []string{"example"},
+		[]runtime.Object{terminatingNamespace("bound"), terminatingNamespace("unbound"), existing}, interceptor.Funcs{})
+
+	reconcileTemplate(t, r, "test-template")
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "example", "bound/test-rb": "example"}; !maps.Equal(got, want) {
+		t.Fatalf("expected role bindings %v, got %v", want, got)
+	}
+	if got, want := getTemplate(t, c, "test-template").Status.ProvisionedNamespaces, []string{"org-example"}; !slices.Equal(got, want) {
+		t.Fatalf("expected provisioned namespaces %v, got %v", want, got)
+	}
+}
+
+func TestEnqueueAllTemplates(t *testing.T) {
+	other := getScopeTestTemplate()
+	other.Name = "other-template"
+	r, _ := newTestReconciler(t, getScopeTestTemplate(), nil, []runtime.Object{other}, interceptor.Funcs{})
+
+	var got []string
+	for _, request := range r.enqueueAllTemplates(t.Context(), getTestNamespace("new")) {
+		got = append(got, request.Name)
+	}
+	slices.Sort(got)
+	if want := []string{"other-template", "test-template"}; !slices.Equal(got, want) {
+		t.Fatalf("expected requests for %v, got %v", want, got)
+	}
+}
+
+func TestScopeChangedPredicate(t *testing.T) {
+	now := metav1.Now()
+	namespace := func(change func(*corev1.Namespace)) *corev1.Namespace {
+		ns := getTestNamespace("example")
+		ns.Labels = map[string]string{label.Organization: "example"}
+		change(ns)
+		return ns
+	}
+	unchanged := func(*corev1.Namespace) {}
+	withoutNamespace := getTestOrganization("example")
+	withoutNamespace.Status.Namespace = ""
+
+	testCases := []struct {
+		name     string
+		old, new client.Object
+		want     bool
+	}{
+		{"namespace unchanged", namespace(unchanged), namespace(unchanged), false},
+		{"namespace annotated", namespace(unchanged), namespace(func(ns *corev1.Namespace) { ns.Annotations = map[string]string{"a": "b"} }), false},
+		{"namespace label removed", namespace(unchanged), namespace(func(ns *corev1.Namespace) { ns.Labels = nil }), true},
+		{"namespace terminating", namespace(unchanged), namespace(func(ns *corev1.Namespace) { ns.DeletionTimestamp = &now }), true},
+		{"organization unchanged", getTestOrganization("example"), getTestOrganization("example"), false},
+		{"organization gets its namespace", withoutNamespace, getTestOrganization("example"), true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := scopeChangedPredicate().Update(event.UpdateEvent{ObjectOld: tc.old, ObjectNew: tc.new}); got != tc.want {
+				t.Fatalf("expected %t, got %t", tc.want, got)
+			}
+		})
+	}
+}
+
 // A RoleBinding that the cache does not show yet must still be deleted when its
 // namespace leaves the scope, as the status no longer lists the namespace afterwards.
 func TestReconcile_OutOfScopeRoleBindingMissingFromCache(t *testing.T) {
@@ -1034,14 +1279,14 @@ func TestReconcile_OutOfScopeRoleBindingMissingFromCache(t *testing.T) {
 }
 
 // newTestReconciler builds a RoleBindingTemplateReconciler backed by a fake client.
-// organizations are turned into Organization objects.
+// organizations are turned into Organization objects and their namespaces.
 // interceptors allow injecting errors into specific client operations.
 func newTestReconciler(t *testing.T, template *v1alpha1.RoleBindingTemplate, organizations []string, extraObjects []runtime.Object, funcs interceptor.Funcs) (*RoleBindingTemplateReconciler, client.Client) {
 	t.Helper()
 
 	objects := []runtime.Object{template}
 	for _, org := range organizations {
-		objects = append(objects, getTestOrganization(org))
+		objects = append(objects, getTestOrganization(org), getTestNamespace("org-"+org))
 	}
 	objects = append(objects, extraObjects...)
 
@@ -1080,6 +1325,10 @@ func getTestOrganization(name string) *security.Organization {
 			Namespace: "org-" + name,
 		},
 	}
+}
+
+func getTestNamespace(name string) *corev1.Namespace {
+	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
 }
 
 func getTestRoleBinding() *rbacv1.RoleBinding {
