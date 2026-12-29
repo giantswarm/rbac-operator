@@ -10,6 +10,12 @@
                 }
             }
         },
+        "extraArgs": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
         "global": {
             "type": "object",
             "properties": {

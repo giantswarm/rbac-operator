@@ -72,6 +72,9 @@ spec:
             - {{ printf "--write-all-giantswarm-group=%s" . | quote }}
             {{- end }}
             {{- end }}
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.metrics.port }}

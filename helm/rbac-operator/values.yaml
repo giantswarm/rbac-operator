@@ -61,6 +61,9 @@ global:
   podSecurityStandards:
     enforced: true
 
+# -- Extra flags for the operator, e.g. ["--zap-log-level=debug"].
+extraArgs: []
+
 # -- CPU architecture of nodes to schedule on; empty means any.
 architecture: ""
 
