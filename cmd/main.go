@@ -98,6 +98,13 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
+	// Parsing stops at the first argument that is not a flag, which would ignore
+	// the flags after it.
+	if flag.NArg() > 0 {
+		setupLog.Error(nil, "Unexpected arguments", "args", flag.Args())
+		os.Exit(1)
+	}
+
 	if len(writeAllGiantswarmGroups) == 0 {
 		setupLog.Error(nil, "At least one --write-all-giantswarm-group is required")
 		os.Exit(1)
