@@ -44,6 +44,21 @@ func TestDefaultRBACReconciler_ReadAllFromDiscovery(t *testing.T) {
 	checkReadAllResources(t, c, []string{"pods", "pods/log", "deployments"})
 }
 
+// When discovery fails, read-all is left alone.
+func TestDefaultRBACReconciler_ReadAllDiscoveryFailure(t *testing.T) {
+	discoveryClient := newFakeDiscovery(apiResource("", "v1", "pods"))
+	r, c := newDefaultRBACReconciler(t)
+	r.DiscoveryClient = discoveryClient
+	reconcileDefaultRBAC(t, r)
+
+	discoveryClient.setResources()
+	discoveryClient.err = errors.New("unavailable")
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err == nil {
+		t.Fatal("expected the discovery error to be returned")
+	}
+	checkReadAllResources(t, c, []string{"pods", "pods/log"})
+}
+
 // Every write to read-all triggers another reconcile, so a different
 // discovery order must not rewrite it.
 func TestDefaultRBACReconciler_ReadAllIgnoresDiscoveryOrder(t *testing.T) {
@@ -211,6 +226,7 @@ func checkReadAllResources(t *testing.T, c client.Client, expected []string) {
 type fakeDiscovery struct {
 	discovery.DiscoveryInterface
 	lists []*metav1.APIResourceList
+	err   error
 }
 
 func newFakeDiscovery(resources ...metav1.APIResource) *fakeDiscovery {
@@ -235,7 +251,7 @@ func (d *fakeDiscovery) setResources(resources ...metav1.APIResource) {
 }
 
 func (d *fakeDiscovery) ServerPreferredResources() ([]*metav1.APIResourceList, error) {
-	return d.lists, nil
+	return d.lists, d.err
 }
 
 func apiResource(group, version, name string) metav1.APIResource {
