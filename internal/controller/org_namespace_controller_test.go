@@ -24,7 +24,6 @@ import (
 
 	"github.com/giantswarm/rbac-operator/internal/controller"
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
-	pkglabel "github.com/giantswarm/rbac-operator/pkg/label"
 	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
@@ -398,8 +397,7 @@ func TestOrgNamespaceReconciler_WriteKyvernoGeneratedExternalSecrets(t *testing.
 }
 
 // Ported from service/controller/rbac/resource/namespaceauth/create_test.go,
-// plus cases for configurations without customer admin groups and for legacy
-// customer namespaces.
+// plus a case for configurations without customer admin groups.
 func TestOrgNamespaceReconciler_CustomerAdminAccess(t *testing.T) {
 	acme := rbacv1.Subject{Kind: "Group", Name: "customer:acme:Employees"}
 	giantswarm := rbacv1.Subject{Kind: "Group", Name: "customer:giantswarm:Employees"}
@@ -472,12 +470,6 @@ func TestOrgNamespaceReconciler_CustomerAdminAccess(t *testing.T) {
 			existingResources: []client.Object{
 				customerAdminRoleBinding("org-customer", giantswarm),
 			},
-		},
-		{
-			name:                "case 8: create role binding in legacy customer namespace",
-			namespace:           customerNamespace("legacy"),
-			customerAdminGroups: []rbacv1.Subject{giantswarm},
-			expectedSubjects:    []rbacv1.Subject{giantswarm},
 		},
 	}
 
@@ -620,27 +612,6 @@ func TestOrgNamespaceReconciler_IsIdempotent(t *testing.T) {
 	}
 }
 
-// Legacy customer namespaces without the org- prefix have no organization: they
-// only get customer-admin access.
-func TestOrgNamespaceReconciler_LegacyCustomerNamespace(t *testing.T) {
-	r, c := newOrgNamespaceReconciler(t, []rbacv1.Subject{{Kind: "Group", Name: "customer-admins"}},
-		customerNamespace("legacy"),
-		inputRoleBinding("legacy", "admins", roleRef("ClusterRole", pkgkey.ClusterAdminClusterRoleName), rbacv1.Subject{Kind: "User", Name: "admin"}),
-	)
-
-	reconcileNamespace(t, r, "legacy")
-
-	checkRoleBinding(t, c, pkgkey.WriteAllCustomerGroupRoleBindingName(), "legacy",
-		roleRef("ClusterRole", pkgkey.ClusterAdminClusterRoleName), []rbacv1.Subject{{Kind: "Group", Name: "customer-admins"}})
-
-	checkNotFound(t, c, &corev1.ServiceAccount{}, pkgkey.AutomationServiceAccountName, "legacy")
-	checkNotFound(t, c, &rbacv1.ClusterRoleBinding{}, pkgkey.WriteSilencesAutomationSAinNSRoleBindingName("legacy"), "")
-	checkNotFound(t, c, &rbacv1.ClusterRole{}, pkgkey.OrganizationReadClusterRoleName("legacy"), "")
-	checkNotFound(t, c, &rbacv1.ClusterRoleBinding{}, pkgkey.OrganizationReadReleasesClusterRoleBindingName("legacy"), "")
-	checkNotFound(t, c, &rbacv1.RoleBinding{}, pkgkey.OrganizationReadDefaultCatalogsRoleBindingName("legacy"), pkgkey.DefaultNamespaceName)
-	checkNotFound(t, c, &rbacv1.RoleBinding{}, pkgkey.PatchChartsPermissionsName, pkgkey.GiantSwarmNamespaceName)
-}
-
 func TestOrgNamespaceReconciler_SkipsNonOrgNamespace(t *testing.T) {
 	r, c := newOrgNamespaceReconciler(t, []rbacv1.Subject{{Kind: "Group", Name: "customer-admins"}},
 		genericNamespace("unrelated"),
@@ -650,6 +621,7 @@ func TestOrgNamespaceReconciler_SkipsNonOrgNamespace(t *testing.T) {
 
 	checkNotFound(t, c, &corev1.ServiceAccount{}, pkgkey.AutomationServiceAccountName, "unrelated")
 	checkNotFound(t, c, &rbacv1.ClusterRole{}, pkgkey.OrganizationReadClusterRoleName("unrelated"), "")
+	checkNotFound(t, c, &rbacv1.RoleBinding{}, pkgkey.WriteAllCustomerGroupRoleBindingName(), "unrelated")
 }
 
 func newOrgNamespaceReconciler(t *testing.T, writeAllCustomerSubjects []rbacv1.Subject, objects ...client.Object) (*controller.OrgNamespaceReconciler, client.Client) {
@@ -673,13 +645,6 @@ func orgNamespace(org string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   "org-" + org,
 		Labels: map[string]string{k8smetadata.Organization: org},
-	}}
-}
-
-func customerNamespace(name string) *corev1.Namespace {
-	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name:   name,
-		Labels: map[string]string{pkglabel.LegacyCustomer: name},
 	}}
 }
 

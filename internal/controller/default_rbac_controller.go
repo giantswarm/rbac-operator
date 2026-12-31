@@ -67,7 +67,7 @@ func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (
 		// Delete the ClusterRoleBinding of earlier releases that gave customer
 		// admin groups cluster-admin on the whole management cluster.
 		//
-		// TODO: remove once all installations run a release that deleted it.
+		// TODO: Remove.
 		deleteIfExists(ctx, r.Client, &rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()},
 		}),

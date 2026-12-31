@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	pkgkey "github.com/giantswarm/rbac-operator/pkg/key"
-	pkglabel "github.com/giantswarm/rbac-operator/pkg/label"
 	"github.com/giantswarm/rbac-operator/pkg/project"
 )
 
@@ -66,20 +65,18 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, r.ensureAutomationSharedRBAC(ctx)
 	}
 
+	// An object owned by the namespace can enqueue it after it lost its label.
+	if !metav1.HasLabel(ns.ObjectMeta, k8smetadata.Organization) {
+		return ctrl.Result{}, nil
+	}
+
 	// The steps below don't depend on each other's success. Every step is tried,
 	// so one failing write does not keep the others from being reconciled, and
 	// all failures are returned together.
-	//
-	// Customer-admin access must come before the RoleBindings are listed below, so
-	// its subjects count as members and writers in the same pass.
-	errs := []error{r.ensureCustomerAdminAccess(ctx, ns)}
-
-	// TODO: Preserved from old controller, might not be required
-	if !pkgkey.IsOrgNamespace(ns.Name) {
-		return ctrl.Result{}, errors.Join(errs...)
-	}
-
-	errs = append(errs,
+	errs := []error{
+		// Must come before the RoleBindings are listed below, so its subjects count
+		// as members in the same pass.
+		r.ensureCustomerAdminAccess(ctx, ns),
 		r.ensureAutomationControlledRBAC(ctx, ns),
 		r.ensureAutomationSharedRBAC(ctx),
 		// Deleting them enqueues the namespace again, and that pass no longer
@@ -88,7 +85,7 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		// Members come from the RoleBindings that exist, so this is correct even
 		// when a step above failed. The retry picks up what is missing.
 		r.reconcileMemberReadAccess(ctx, ns),
-	)
+	}
 
 	if err := errors.Join(errs...); err != nil {
 		return ctrl.Result{}, err
@@ -474,7 +471,8 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 // deleteClusterNamespaceAccess deletes the RoleBindings that granted access to
 // the organization's cluster namespaces. Their subjects would otherwise keep
 // counting as organization members after the bindings they came from are gone.
-// TODO: Remove once every installation runs a release that has deleted them.
+//
+// TODO: Remove one release after the first release that has this.
 func (r *OrgNamespaceReconciler) deleteClusterNamespaceAccess(ctx context.Context, ns *corev1.Namespace) error {
 	org := pkgkey.OrganizationName(ns.Name)
 	var errs []error
@@ -490,25 +488,18 @@ func (r *OrgNamespaceReconciler) deleteClusterNamespaceAccess(ctx context.Contex
 	return errors.Join(errs...)
 }
 
-func HasOrganizationOrCustomerLabel(ns *corev1.Namespace) bool {
-	_, org := ns.Labels[k8smetadata.Organization]
-	_, cust := ns.Labels[pkglabel.LegacyCustomer]
-	return org || cust
-}
-
-// SetupWithManager registers the reconciler. Org- or customer-labeled namespaces are the
-// primary trigger. RoleBinding changes in those namespaces also enqueue the namespace, so
+// SetupWithManager registers the reconciler. Org namespaces are the primary
+// trigger. RoleBinding changes in those namespaces also enqueue the namespace, so
 // changes to its bindings are propagated immediately to derived resources.
 func (r *OrgNamespaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// TODO: Identify org namespaces via Organization CRs (status.namespace)
 	nsPredicate := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		ns, ok := obj.(*corev1.Namespace)
-		return ok && HasOrganizationOrCustomerLabel(ns)
+		_, ok := obj.GetLabels()[k8smetadata.Organization]
+		return ok
 	})
 
 	// Enqueue the namespace of a RoleBinding when it changes. Only RoleBindings
-	// inside org or customer namespaces are inputs to Reconcile, which relies on
-	// this check and doesn't look at the labels itself.
+	// inside org namespaces are inputs to Reconcile.
 	rbMapper := handler.MapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		ns := &corev1.Namespace{}
 		if err := r.Get(ctx, types.NamespacedName{Name: obj.GetNamespace()}, ns); err != nil {
@@ -517,7 +508,7 @@ func (r *OrgNamespaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}
 			return nil
 		}
-		if !HasOrganizationOrCustomerLabel(ns) {
+		if !metav1.HasLabel(ns.ObjectMeta, k8smetadata.Organization) {
 			return nil
 		}
 		return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(ns)}}

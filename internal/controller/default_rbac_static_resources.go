@@ -15,7 +15,8 @@ import (
 
 // obsoleteClusterRoles were created by earlier releases and are deleted.
 // They granted access to apps in cluster namespaces, which no longer exist.
-// TODO: Remove once every installation runs a release that has deleted them.
+//
+// TODO: Remove one release after the first release that has this.
 var obsoleteClusterRoles = []string{"read-in-cluster-ns", "write-in-cluster-ns"}
 
 // staticRBACSet holds the static default RBAC, one slice per type, in the

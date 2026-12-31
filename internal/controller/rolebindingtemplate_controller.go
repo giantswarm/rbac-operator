@@ -122,7 +122,7 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 		})
 		// Also migrate deprecated .status.namespaces into ProvisionedNamespaces so the stale-cleanup loop can act on it.
 		// Only relevant when migrating from the old controller
-		// TODO: remove when Namespaces is removed.
+		// TODO: Remove together with Namespaces.
 		if len(template.Status.ProvisionedNamespaces) == 0 && len(template.Status.Namespaces) > 0 { //nolint:staticcheck
 			template.Status.ProvisionedNamespaces = template.Status.Namespaces //nolint:staticcheck
 		}
@@ -219,8 +219,8 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	template.Status.ProvisionedNamespaces = provisionedNamespaces
 	// Keep deprecated Namespaces field in sync
-	// TODO: remove when Namespaces is removed.
-	template.Status.Namespaces = provisionedNamespaces // nolint:staticcheck
+	// TODO: Remove together with Namespaces.
+	template.Status.Namespaces = provisionedNamespaces //nolint:staticcheck
 
 	template.Status.FailedNamespaces = nil
 	for _, ns := range slices.Sorted(maps.Keys(failedNamespaces)) {
@@ -351,7 +351,8 @@ func (r *RoleBindingTemplateReconciler) outdatedRoleBindings(ctx context.Context
 	}
 
 	// RoleBindings created before the operator set owner references are only
-	// known from the status.
+	// known from the status. So is a RoleBinding that the cache does not show
+	// yet.
 	for _, ns := range template.Status.ProvisionedNamespaces {
 		known := slices.ContainsFunc(outdated, func(rb *rbacv1.RoleBinding) bool {
 			return rb.Namespace == ns && rb.Name == name
@@ -363,10 +364,10 @@ func (r *RoleBindingTemplateReconciler) outdatedRoleBindings(ctx context.Context
 	return outdated, nil
 }
 
-// getNamespacesFromScope returns the organization and cluster namespaces of the
-// organizations in scope, sorted by name. Namespaces that are being deleted
-// accept no new objects, so they are returned separately. Namespaces that do not
-// exist are left out; their creation triggers another reconcile.
+// getNamespacesFromScope returns the namespaces of the organizations in scope,
+// sorted by name. Namespaces that are being deleted accept no new objects, so
+// they are returned separately. Namespaces that do not exist are left out; their
+// creation triggers another reconcile.
 func (r *RoleBindingTemplateReconciler) getNamespacesFromScope(ctx context.Context, scopes v1alpha1.RoleBindingTemplateScopes) (active, terminating []string, err error) {
 	labelSelector, err := metav1.LabelSelectorAsSelector(&scopes.OrganizationSelector)
 	if err != nil {
@@ -377,10 +378,8 @@ func (r *RoleBindingTemplateReconciler) getNamespacesFromScope(ctx context.Conte
 	if err := r.List(ctx, organizations, &client.ListOptions{LabelSelector: labelSelector}); err != nil {
 		return nil, nil, err
 	}
-	organizationNames := map[string]bool{}
 	organizationNamespaces := map[string]bool{}
 	for _, o := range organizations.Items {
-		organizationNames[o.Name] = true
 		organizationNamespaces[o.Status.Namespace] = true
 	}
 
@@ -389,11 +388,8 @@ func (r *RoleBindingTemplateReconciler) getNamespacesFromScope(ctx context.Conte
 		return nil, nil, err
 	}
 	for _, ns := range namespaces.Items {
-		_, isClusterNamespace := ns.Labels[k8smetadata.Cluster]
-		inScope := organizationNamespaces[ns.Name] ||
-			isClusterNamespace && organizationNames[ns.Labels[k8smetadata.Organization]]
 		switch {
-		case !inScope:
+		case !organizationNamespaces[ns.Name]:
 		case !ns.DeletionTimestamp.IsZero():
 			terminating = append(terminating, ns.Name)
 		default:

@@ -17,8 +17,7 @@ import (
 	"github.com/giantswarm/rbac-operator/api/v1alpha1"
 )
 
-// TODO: Remove this file once every cluster runs a release without the
-// operatorkit controllers.
+// TODO: Remove this file once every cluster has run a release that has it.
 //
 // operatorkit adds its finalizer to every object matched by a controller's
 // selector, and some of the old controllers had no selector. The finalizers

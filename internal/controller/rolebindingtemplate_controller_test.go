@@ -1162,26 +1162,26 @@ func TestReconcile_TerminatingNamespaces(t *testing.T) {
 	template := getScopeTestTemplate()
 	terminatingNamespace := func(name string) *corev1.Namespace {
 		now := metav1.Now()
-		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name:              name,
-			DeletionTimestamp: &now,
-			Finalizers:        []string{"test/finalizer"},
-			Labels:            map[string]string{k8smetadata.Organization: "example", k8smetadata.Cluster: name},
-		}}
+		ns := getTestNamespace(name)
+		ns.DeletionTimestamp = &now
+		ns.Finalizers = []string{"test/finalizer"}
+		return ns
 	}
 	existing := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            "test-rb",
-			Namespace:       "bound",
+			Namespace:       "org-bound",
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(template, v1alpha1.SchemeGroupVersion.WithKind("RoleBindingTemplate"))},
 		},
 		RoleRef: rbacv1.RoleRef{Name: "example", Kind: "ClusterRole", APIGroup: rbacv1.GroupName},
 	}
-	r, c := newTestReconciler(t, template, []string{"example"},
-		[]runtime.Object{terminatingNamespace("bound"), terminatingNamespace("unbound"), existing}, interceptor.Funcs{})
+	r, c := newTestReconciler(t, template, []string{"example"}, []runtime.Object{
+		getTestOrganization("bound"), terminatingNamespace("org-bound"), existing,
+		getTestOrganization("unbound"), terminatingNamespace("org-unbound"),
+	}, interceptor.Funcs{})
 
 	reconcileTemplate(t, r, "test-template")
-	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "example", "bound/test-rb": "example"}; !maps.Equal(got, want) {
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "example", "org-bound/test-rb": "example"}; !maps.Equal(got, want) {
 		t.Fatalf("expected role bindings %v, got %v", want, got)
 	}
 	if got, want := getTemplate(t, c, "test-template").Status.ProvisionedNamespaces, []string{"org-example"}; !slices.Equal(got, want) {

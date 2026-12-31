@@ -69,10 +69,6 @@ var (
 	}
 )
 
-func IsOrgNamespace(ns string) bool {
-	return strings.HasPrefix(ns, "org-")
-}
-
 func IsProtectedNamespace(ns string) bool {
 	return ns == "org-giantswarm"
 }
