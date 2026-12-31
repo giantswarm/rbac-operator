@@ -100,9 +100,9 @@ func TestDefaultRBACStaticReconciler_CustomerAdminsInDefaultNamespace(t *testing
 
 	reconcileDefaultRBACStatic(t, r)
 
-	err := c.Get(ctx, client.ObjectKey{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}, &rbacv1.ClusterRoleBinding{})
+	err := c.Get(ctx, client.ObjectKey{Name: pkgkey.WriteAllCustomerGroupRoleBindingName()}, &rbacv1.ClusterRoleBinding{})
 	if !apierrors.IsNotFound(err) {
-		t.Fatalf("expected no ClusterRoleBinding %s, got %v", pkgkey.WriteAllCustomerGroupClusterRoleBindingName(), err)
+		t.Fatalf("expected no ClusterRoleBinding %s, got %v", pkgkey.WriteAllCustomerGroupRoleBindingName(), err)
 	}
 	rb := &rbacv1.RoleBinding{}
 	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.WriteAllCustomerGroupRoleBindingName(), Namespace: pkgkey.DefaultNamespaceName}, rb); err != nil {

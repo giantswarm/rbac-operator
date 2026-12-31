@@ -38,13 +38,10 @@ const readAllResyncPeriod = 5 * time.Minute
 // DefaultRBACReconciler manages the part of the default RBAC that a
 // Helm chart cannot provide:
 //   - the read-all ClusterRole, built from API discovery,
-//   - the labels on cluster-admin, which the chart does not own,
-//   - deleting the write-all-customer-group ClusterRoleBinding of earlier
-//     releases.
+//   - the labels on cluster-admin, which the chart does not own.
 //
 // It reconciles when a CRD or APIService changes, and every
-// readAllResyncPeriod. The stale binding is not watched: every reconcile
-// deletes it again.
+// readAllResyncPeriod.
 type DefaultRBACReconciler struct {
 	client.Client
 	// DiscoveryClient is created by SetupWithManager when it is nil.
@@ -54,23 +51,14 @@ type DefaultRBACReconciler struct {
 // +kubebuilder:rbac:groups="apiextensions.k8s.io",resources=customresourcedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups="apiregistration.k8s.io",resources=apiservices,verbs=get;list;watch
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterroles,verbs=get;list;watch;create;update;patch;escalate
-// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;delete
 
-// Reconcile ignores the request and always reconciles read-all, the labels of
-// cluster-admin and the stale binding. Every step is tried, so one failing write
-// does not keep the others from being reconciled, and all failures are
-// returned together.
+// Reconcile ignores the request and always reconciles read-all and the labels of
+// cluster-admin. Both are tried, so one failing write does not keep the other
+// from being reconciled, and all failures are returned together.
 func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	errs := []error{
 		r.ensureReadAll(ctx),
 		r.ensureClusterAdminLabels(ctx),
-		// Delete the ClusterRoleBinding of earlier releases that gave customer
-		// admin groups cluster-admin on the whole management cluster.
-		//
-		// TODO: Remove.
-		deleteIfExists(ctx, r.Client, &rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()},
-		}),
 	}
 	if err := errors.Join(errs...); err != nil {
 		return ctrl.Result{}, err

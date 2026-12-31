@@ -9,7 +9,6 @@ import (
 
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
@@ -130,49 +129,16 @@ func TestDefaultRBACReconciler_LabelsClusterAdmin(t *testing.T) {
 	}
 }
 
-// Ported from service/controller/defaultnamespace/resource/usergroups/create_test.go
-// (case 1, from #818): customer admins must not keep cluster-admin on the
-// whole cluster.
-func TestDefaultRBACReconciler_RemovesCustomerClusterAdminBinding(t *testing.T) {
-	stale := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()},
-		Subjects:   dnsCustomerAdmins,
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: pkgkey.ClusterAdminClusterRoleName},
-	}
-	r, c := newDefaultRBACReconciler(t, stale)
-
-	reconcileDefaultRBAC(t, r)
-
-	err := c.Get(context.Background(), client.ObjectKey{Name: stale.Name}, &rbacv1.ClusterRoleBinding{})
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("expected ClusterRoleBinding %s to be deleted, got %v", stale.Name, err)
-	}
-}
-
-// Without the stale binding, no Delete is sent to the API server.
-func TestDefaultRBACReconciler_SkipsDeleteWithoutStaleBinding(t *testing.T) {
-	r, c := newDefaultRBACReconciler(t)
-	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
-		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			t.Errorf("unexpected Delete of %T %s", obj, obj.GetName())
-			return c.Delete(ctx, obj, opts...)
-		},
-	})
-
-	reconcileDefaultRBAC(t, r)
-}
-
 // A failing part must not keep the others from running.
 func TestDefaultRBACReconciler_ContinuesAfterFailedPart(t *testing.T) {
 	ctx := context.Background()
-	stale := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}}
-	r, c := newDefaultRBACReconciler(t, stale)
+	r, c := newDefaultRBACReconciler(t)
 	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
-		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-			if obj.GetName() == pkgkey.ClusterAdminClusterRoleName {
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetName() == pkgkey.DefaultReadAllPermissionsName {
 				return errors.New("rejected")
 			}
-			return c.Update(ctx, obj, opts...)
+			return c.Create(ctx, obj, opts...)
 		},
 	})
 
@@ -180,9 +146,12 @@ func TestDefaultRBACReconciler_ContinuesAfterFailedPart(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "rejected") {
 		t.Fatalf("expected the failed write to be reported, got %v", err)
 	}
-	err = c.Get(ctx, client.ObjectKey{Name: stale.Name}, &rbacv1.ClusterRoleBinding{})
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("expected ClusterRoleBinding %s to be deleted despite the failed write, got %v", stale.Name, err)
+	clusterAdmin := &rbacv1.ClusterRole{}
+	if err := c.Get(ctx, client.ObjectKey{Name: pkgkey.ClusterAdminClusterRoleName}, clusterAdmin); err != nil {
+		t.Fatalf("getting cluster-admin: %v", err)
+	}
+	if clusterAdmin.Labels[k8smetadata.DisplayInUserInterface] != "true" {
+		t.Fatalf("expected cluster-admin to be labelled despite the failed write, got %v", clusterAdmin.Labels)
 	}
 }
 
