@@ -226,8 +226,8 @@ func TestOrgNamespaceReconciler_Requeues(t *testing.T) {
 	}
 }
 
-// A failing step must not keep the later ones from running.
-func TestOrgNamespaceReconciler_ContinuesAfterFailedStep(t *testing.T) {
+// A failing write must not keep the later ones from running.
+func TestOrgNamespaceReconciler_ContinuesAfterFailedWrite(t *testing.T) {
 	r, c := newOrgNamespaceReconciler(t, []rbacv1.Subject{{Kind: "Group", Name: "customer-admins"}},
 		orgNamespace("customer"),
 		inputRoleBinding("org-customer", "devs", roleRef("Role", "something"), rbacv1.Subject{Kind: "Group", Name: "devs"}),
@@ -253,6 +253,9 @@ func TestOrgNamespaceReconciler_ContinuesAfterFailedStep(t *testing.T) {
 	}
 	checkClusterRoleBinding(t, c, pkgkey.OrganizationReadReleasesClusterRoleBindingName("customer"),
 		roleRef("ClusterRole", pkgkey.ReadReleasesRole), []rbacv1.Subject{{Kind: "Group", Name: "devs"}})
+	// The writes after the failed one in the same step are tried too.
+	checkClusterRoleBinding(t, c, pkgkey.WriteSilencesAutomationSAinNSRoleBindingName("org-customer"),
+		roleRef("ClusterRole", pkgkey.WriteSilencesPermissionsName), []rbacv1.Subject{automationSubject("org-customer")})
 }
 
 // Ported from the EnsureDeleted tests in

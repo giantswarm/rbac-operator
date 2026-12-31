@@ -13,6 +13,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -37,40 +38,44 @@ type DefaultRBACStaticReconciler struct {
 
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterroles,verbs=get;list;watch;create;update;patch;delete;bind;escalate
-// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=roles,verbs=get;list;watch;create;update;patch;bind;escalate
-// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="auth.giantswarm.io",resources=rolebindingtemplates,verbs=get;list;watch;create;update;patch
 
 // Reconcile ignores the request and always reconciles all of the static
 // default RBAC. Every object is tried, so one failing write does not keep the
 // others from being reconciled.
 func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	logf.FromContext(ctx).Info("reconciling default RBAC static objects")
+	log := logf.FromContext(ctx)
 
 	objs := r.staticRBACObjects()
 	var errs []error
 
 	for _, desired := range objs.serviceAccounts {
 		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
-		_, err := ctrl.CreateOrUpdate(ctx, r.Client, sa, func() error {
+		result, err := ctrl.CreateOrUpdate(ctx, r.Client, sa, func() error {
 			applyMetadata(&sa.ObjectMeta, desired.ObjectMeta)
 			return nil
 		})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("ServiceAccount %s/%s: %w", desired.Namespace, desired.Name, err))
+			errs = append(errs, fmt.Errorf("creating or updating ServiceAccount %s/%s: %w", desired.Namespace, desired.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("ServiceAccount "+string(result), "object", client.ObjectKeyFromObject(sa))
 		}
 	}
 
 	for _, desired := range objs.clusterRoles {
 		cr := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: desired.Name}}
-		_, err := ctrl.CreateOrUpdate(ctx, r.Client, cr, func() error {
+		result, err := ctrl.CreateOrUpdate(ctx, r.Client, cr, func() error {
 			applyMetadata(&cr.ObjectMeta, desired.ObjectMeta)
 			cr.Rules = desired.Rules
 			return nil
 		})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("ClusterRole %s: %w", desired.Name, err))
+			errs = append(errs, fmt.Errorf("creating or updating ClusterRole %s: %w", desired.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("ClusterRole "+string(result), "object", client.ObjectKeyFromObject(cr))
 		}
 	}
 
@@ -83,51 +88,59 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 
 	for _, desired := range objs.clusterRoleBindings {
 		crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: desired.Name}}
-		_, err := ctrl.CreateOrUpdate(ctx, r.Client, crb, func() error {
+		result, err := ctrl.CreateOrUpdate(ctx, r.Client, crb, func() error {
 			applyMetadata(&crb.ObjectMeta, desired.ObjectMeta)
 			crb.Subjects = desired.Subjects
 			crb.RoleRef = desired.RoleRef
 			return nil
 		})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("ClusterRoleBinding %s: %w", desired.Name, err))
+			errs = append(errs, fmt.Errorf("creating or updating ClusterRoleBinding %s: %w", desired.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("ClusterRoleBinding "+string(result), "object", client.ObjectKeyFromObject(crb))
 		}
 	}
 
 	for _, desired := range objs.roles {
 		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
-		_, err := ctrl.CreateOrUpdate(ctx, r.Client, role, func() error {
+		result, err := ctrl.CreateOrUpdate(ctx, r.Client, role, func() error {
 			applyMetadata(&role.ObjectMeta, desired.ObjectMeta)
 			role.Rules = desired.Rules
 			return nil
 		})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("Role %s/%s: %w", desired.Namespace, desired.Name, err))
+			errs = append(errs, fmt.Errorf("creating or updating Role %s/%s: %w", desired.Namespace, desired.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("Role "+string(result), "object", client.ObjectKeyFromObject(role))
 		}
 	}
 
 	for _, desired := range objs.roleBindings {
 		rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
-		_, err := ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
+		result, err := ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
 			applyMetadata(&rb.ObjectMeta, desired.ObjectMeta)
 			rb.Subjects = desired.Subjects
 			rb.RoleRef = desired.RoleRef
 			return nil
 		})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("RoleBinding %s/%s: %w", desired.Namespace, desired.Name, err))
+			errs = append(errs, fmt.Errorf("creating or updating RoleBinding %s/%s: %w", desired.Namespace, desired.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(rb))
 		}
 	}
 
 	for _, desired := range objs.roleBindingTemplates {
 		rbt := &v1alpha1.RoleBindingTemplate{ObjectMeta: metav1.ObjectMeta{Name: desired.Name}}
-		_, err := ctrl.CreateOrUpdate(ctx, r.Client, rbt, func() error {
+		result, err := ctrl.CreateOrUpdate(ctx, r.Client, rbt, func() error {
 			applyMetadata(&rbt.ObjectMeta, desired.ObjectMeta)
 			rbt.Spec = desired.Spec
 			return nil
 		})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("RoleBindingTemplate %s: %w", desired.Name, err))
+			errs = append(errs, fmt.Errorf("creating or updating RoleBindingTemplate %s: %w", desired.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("RoleBindingTemplate "+string(result), "object", client.ObjectKeyFromObject(rbt))
 		}
 	}
 

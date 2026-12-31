@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -47,7 +48,7 @@ type OrgNamespaceReconciler struct {
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=roles,verbs=get;list;watch;create;update;patch;bind;escalate
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterroles,verbs=get;list;watch;create;update;patch;bind;escalate
-// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="rbac.authorization.k8s.io",resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
 
 func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -55,56 +56,39 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.Get(ctx, req.NamespacedName, ns); err != nil {
 		if apierrors.IsNotFound(err) {
 			// Rebuild shared bindings to drop the stale automation ServiceAccount.
-			if err := r.ensureAutomationSharedRBAC(ctx); err != nil {
-				return ctrl.Result{}, fmt.Errorf("reconciling shared automation RBAC: %w", err)
-			}
-			return ctrl.Result{}, nil
+			return ctrl.Result{}, r.ensureAutomationSharedRBAC(ctx)
 		}
-		return ctrl.Result{}, fmt.Errorf("getting namespace: %w", err)
+		return ctrl.Result{}, fmt.Errorf("getting Namespace %s: %w", req.Name, err)
 	}
 
 	if !ns.DeletionTimestamp.IsZero() {
 		// Drop this namespace's automation ServiceAccount from the shared bindings
-		if err := r.ensureAutomationSharedRBAC(ctx); err != nil {
-			return ctrl.Result{}, fmt.Errorf("reconciling shared automation RBAC: %w", err)
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.ensureAutomationSharedRBAC(ctx)
 	}
 
 	// The steps below don't depend on each other's success. Every step is tried,
 	// so one failing write does not keep the others from being reconciled, and
 	// all failures are returned together.
-	var errs []error
-
-	// Must run before the RoleBindings are listed below, so the customer-admin
-	// subjects count as members and writers in the same pass.
-	if err := r.ensureCustomerAdminAccess(ctx, ns); err != nil {
-		errs = append(errs, fmt.Errorf("reconciling customer-admin access: %w", err))
-	}
+	//
+	// Customer-admin access must come before the RoleBindings are listed below, so
+	// its subjects count as members and writers in the same pass.
+	errs := []error{r.ensureCustomerAdminAccess(ctx, ns)}
 
 	// TODO: Preserved from old controller, might not be required
 	if !pkgkey.IsOrgNamespace(ns.Name) {
 		return ctrl.Result{}, errors.Join(errs...)
 	}
 
-	if err := r.ensureAutomationControlledRBAC(ctx, ns); err != nil {
-		errs = append(errs, fmt.Errorf("reconciling automation RBAC: %w", err))
-	}
-	if err := r.ensureAutomationSharedRBAC(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("reconciling shared automation RBAC: %w", err))
-	}
-
-	// Deleting them enqueues the namespace again, and that pass no longer
-	// counts their subjects as members.
-	if err := r.deleteClusterNamespaceAccess(ctx, ns); err != nil {
-		errs = append(errs, fmt.Errorf("deleting cluster namespace access: %w", err))
-	}
-
-	// Members come from the RoleBindings that exist, so this is correct even
-	// when a step above failed. The retry picks up what is missing.
-	if err := r.reconcileMemberReadAccess(ctx, ns); err != nil {
-		errs = append(errs, fmt.Errorf("reconciling member read access: %w", err))
-	}
+	errs = append(errs,
+		r.ensureAutomationControlledRBAC(ctx, ns),
+		r.ensureAutomationSharedRBAC(ctx),
+		// Deleting them enqueues the namespace again, and that pass no longer
+		// counts their subjects as members.
+		r.deleteClusterNamespaceAccess(ctx, ns),
+		// Members come from the RoleBindings that exist, so this is correct even
+		// when a step above failed. The retry picks up what is missing.
+		r.reconcileMemberReadAccess(ctx, ns),
+	)
 
 	if err := errors.Join(errs...); err != nil {
 		return ctrl.Result{}, err
@@ -118,7 +102,7 @@ func (r *OrgNamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 func (r *OrgNamespaceReconciler) reconcileMemberReadAccess(ctx context.Context, ns *corev1.Namespace) error {
 	rbs := &rbacv1.RoleBindingList{}
 	if err := r.List(ctx, rbs, client.InNamespace(ns.Name)); err != nil {
-		return fmt.Errorf("listing RoleBindings: %w", err)
+		return fmt.Errorf("listing RoleBindings in %s: %w", ns.Name, err)
 	}
 	// HACK: Keep only RoleBindings with at least one named User or Group subject.
 	// Kept RoleBindings contribute all their subjects, ServiceAccounts included.
@@ -136,15 +120,20 @@ func (r *OrgNamespaceReconciler) reconcileMemberReadAccess(ctx context.Context, 
 // controller to "write-kyverno-generated-externalsecrets" in the namespace. All
 // of these are controlled by the org namespace.
 func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Context, ns *corev1.Namespace) error {
+	log := logf.FromContext(ctx)
+	var errs []error
+
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.AutomationServiceAccountName, Namespace: ns.Name,
 	}}
-	_, err := ctrl.CreateOrUpdate(ctx, r.Client, sa, func() error {
+	result, err := ctrl.CreateOrUpdate(ctx, r.Client, sa, func() error {
 		metav1.SetMetaDataLabel(&sa.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		return controllerutil.SetControllerReference(ns, sa, r.Scheme)
 	})
 	if err != nil {
-		return fmt.Errorf("creating or updating ServiceAccount %s/%s: %w", sa.Namespace, sa.Name, err)
+		errs = append(errs, fmt.Errorf("creating or updating ServiceAccount %s/%s: %w", sa.Namespace, sa.Name, err))
+	} else if result != controllerutil.OperationResultNone {
+		log.Info("ServiceAccount "+string(result), "object", client.ObjectKeyFromObject(sa))
 	}
 
 	// Cluster-wide permissions needed by the automation SA.
@@ -152,21 +141,25 @@ func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Cont
 		name        string
 		clusterRole string
 	}{
-		// ClusterRole is provisioned by the default-namespace controller.
+		// ClusterRole is provisioned by DefaultRBACStaticReconciler.
 		{pkgkey.WriteSilencesAutomationSAinNSRoleBindingName(ns.Name), pkgkey.WriteSilencesPermissionsName},
 		// ClusterRole is provisioned by the global Kamaji app.
 		{pkgkey.KamajiDatastoreManagerAutomationSAinNSRoleBindingName(ns.Name), pkgkey.KamajiDatastoreManagerPermissionsName},
-		// ClusterRole is provisioned by the default-namespace controller.
+		// ClusterRole is provisioned by DefaultRBACStaticReconciler.
 		// The purpose of this role is to grant read-only access to the cluster-app-chart-lookups
 		// resources, which are created by the cluster-* (release-*) charts.
 		{pkgkey.ClusterAppChartLookupsAutomationSAinNSRoleBindingName(ns.Name), pkgkey.ClusterAppChartLookupsPermissionsName},
 	}
 	for _, binding := range automationCRBs {
-		crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: binding.name}}
-		_, err = ctrl.CreateOrUpdate(ctx, r.Client, crb, func() error {
+		crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
+			Name: binding.name,
+		}}
+		result, err := ctrl.CreateOrUpdate(ctx, r.Client, crb, func() error {
 			metav1.SetMetaDataLabel(&crb.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 			crb.Subjects = []rbacv1.Subject{{
-				Kind: "ServiceAccount", Name: pkgkey.AutomationServiceAccountName, Namespace: ns.Name,
+				Kind:      rbacv1.ServiceAccountKind,
+				Name:      pkgkey.AutomationServiceAccountName,
+				Namespace: ns.Name,
 			}}
 			crb.RoleRef = rbacv1.RoleRef{
 				APIGroup: rbacv1.GroupName,
@@ -176,17 +169,19 @@ func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Cont
 			return controllerutil.SetControllerReference(ns, crb, r.Scheme)
 		})
 		if err != nil {
-			return fmt.Errorf("creating or updating ClusterRoleBinding %s: %w", crb.Name, err)
+			errs = append(errs, fmt.Errorf("creating or updating ClusterRoleBinding %s: %w", crb.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("ClusterRoleBinding "+string(result), "object", client.ObjectKeyFromObject(crb))
 		}
 	}
 
 	// Lets Kyverno generate policies create ExternalSecrets and SecretStores
 	// from the Secrets that trigger them, in this org namespace only. The
-	// ClusterRole is provisioned by the default-namespace controller.
+	// ClusterRole is provisioned by DefaultRBACStaticReconciler.
 	kyvernoRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.WriteKyvernoGeneratedESOResourcesPermissionsName, Namespace: ns.Name,
 	}}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, kyvernoRB, func() error {
+	result, err = ctrl.CreateOrUpdate(ctx, r.Client, kyvernoRB, func() error {
 		metav1.SetMetaDataLabel(&kyvernoRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		kyvernoRB.Subjects = []rbacv1.Subject{{
 			Kind:      rbacv1.ServiceAccountKind,
@@ -201,9 +196,12 @@ func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Cont
 		return controllerutil.SetControllerReference(ns, kyvernoRB, r.Scheme)
 	})
 	if err != nil {
-		return fmt.Errorf("creating or updating RoleBinding %s/%s: %w", kyvernoRB.Namespace, kyvernoRB.Name, err)
+		errs = append(errs, fmt.Errorf("creating or updating RoleBinding %s/%s: %w", kyvernoRB.Namespace, kyvernoRB.Name, err))
+	} else if result != controllerutil.OperationResultNone {
+		log.Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(kyvernoRB))
 	}
-	return nil
+
+	return errors.Join(errs...)
 }
 
 // TODO: Move to a dedicated reconciler with a fixed request key, triggered by
@@ -216,6 +214,9 @@ func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Cont
 // resources are shared across org namespaces and must be recomputed whenever an
 // org namespace is created or deleted.
 func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context) error {
+	log := logf.FromContext(ctx)
+	var errs []error
+
 	automationSASubjects, err := r.allOrgAutomationSubjects(ctx)
 	if err != nil {
 		return err
@@ -223,13 +224,13 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 
 	// Create the shared `patch-charts` Role and RoleBinding in the `giantswarm`
 	// namespace, bound to every org's automation ServiceAccount. This is required
-	// for the App to HelmRelease migration and is expected to be removed once
-	// that migration is complete.
+	// for the App to HelmRelease migration.
+	// TODO: Remove once that migration is complete.
 	// TODO: Role is not dependent on org namespace, could be managed elsewhere
 	patchChartsRole := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.PatchChartsPermissionsName, Namespace: pkgkey.GiantSwarmNamespaceName,
 	}}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, patchChartsRole, func() error {
+	result, err := ctrl.CreateOrUpdate(ctx, r.Client, patchChartsRole, func() error {
 		metav1.SetMetaDataLabel(&patchChartsRole.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		patchChartsRole.Rules = []rbacv1.PolicyRule{{
 			APIGroups: []string{"application.giantswarm.io"},
@@ -239,13 +240,15 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("creating or updating Role %s/%s: %w", patchChartsRole.Namespace, patchChartsRole.Name, err)
+		errs = append(errs, fmt.Errorf("creating or updating Role %s/%s: %w", patchChartsRole.Namespace, patchChartsRole.Name, err))
+	} else if result != controllerutil.OperationResultNone {
+		log.Info("Role "+string(result), "object", client.ObjectKeyFromObject(patchChartsRole))
 	}
 
 	patchChartsRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.PatchChartsPermissionsName, Namespace: pkgkey.GiantSwarmNamespaceName,
 	}}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, patchChartsRB, func() error {
+	result, err = ctrl.CreateOrUpdate(ctx, r.Client, patchChartsRB, func() error {
 		metav1.SetMetaDataLabel(&patchChartsRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		patchChartsRB.Subjects = automationSASubjects
 		patchChartsRB.RoleRef = rbacv1.RoleRef{
@@ -256,7 +259,9 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("creating or updating RoleBinding %s/%s: %w", patchChartsRB.Namespace, patchChartsRB.Name, err)
+		errs = append(errs, fmt.Errorf("creating or updating RoleBinding %s/%s: %w", patchChartsRB.Namespace, patchChartsRB.Name, err))
+	} else if result != controllerutil.OperationResultNone {
+		log.Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(patchChartsRB))
 	}
 
 	// Create the shared `write-policy-exceptions` Role and RoleBinding in every
@@ -269,17 +274,17 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 		// later, the periodic reconcile picks it up.
 		ns := &corev1.Namespace{}
 		if err := r.Get(ctx, types.NamespacedName{Name: namespace}, ns); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
+			if !apierrors.IsNotFound(err) {
+				errs = append(errs, fmt.Errorf("getting Namespace %s: %w", namespace, err))
 			}
-			return fmt.Errorf("getting namespace %s: %w", namespace, err)
+			continue
 		}
 
 		// TODO: Role is not dependent on org namespace, could be managed elsewhere
 		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{
 			Name: pkgkey.WritePolicyExceptionsPermissionsName, Namespace: namespace,
 		}}
-		_, err = ctrl.CreateOrUpdate(ctx, r.Client, role, func() error {
+		result, err := ctrl.CreateOrUpdate(ctx, r.Client, role, func() error {
 			metav1.SetMetaDataLabel(&role.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 			role.Rules = []rbacv1.PolicyRule{{
 				APIGroups: []string{"kyverno.io"},
@@ -289,13 +294,15 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 			return nil
 		})
 		if err != nil {
-			return fmt.Errorf("creating or updating Role %s/%s: %w", role.Namespace, role.Name, err)
+			errs = append(errs, fmt.Errorf("creating or updating Role %s/%s: %w", role.Namespace, role.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("Role "+string(result), "object", client.ObjectKeyFromObject(role))
 		}
 
 		rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 			Name: pkgkey.WritePolicyExceptionsPermissionsName, Namespace: namespace,
 		}}
-		_, err = ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
+		result, err = ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
 			metav1.SetMetaDataLabel(&rb.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 			rb.Subjects = automationSASubjects
 			rb.RoleRef = rbacv1.RoleRef{
@@ -306,11 +313,35 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 			return nil
 		})
 		if err != nil {
-			return fmt.Errorf("creating or updating RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
+			errs = append(errs, fmt.Errorf("creating or updating RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err))
+		} else if result != controllerutil.OperationResultNone {
+			log.Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(rb))
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
+}
+
+// allOrgAutomationSubjects returns the automation ServiceAccount of every org
+// namespace that isn't being deleted, sorted.
+func (r *OrgNamespaceReconciler) allOrgAutomationSubjects(ctx context.Context) ([]rbacv1.Subject, error) {
+	namespaces := &corev1.NamespaceList{}
+	if err := r.List(ctx, namespaces, client.HasLabels{k8smetadata.Organization}); err != nil {
+		return nil, fmt.Errorf("listing organization namespaces: %w", err)
+	}
+	var subjects []rbacv1.Subject
+	for _, ns := range namespaces.Items {
+		if !ns.DeletionTimestamp.IsZero() {
+			continue
+		}
+		subjects = append(subjects, rbacv1.Subject{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      pkgkey.AutomationServiceAccountName,
+			Namespace: ns.Name,
+		})
+	}
+	sortSubjects(subjects)
+	return subjects, nil
 }
 
 // ensureCustomerAdminAccess binds the write-all customer groups to cluster-admin
@@ -326,7 +357,7 @@ func (r *OrgNamespaceReconciler) ensureCustomerAdminAccess(ctx context.Context, 
 		}
 		return nil
 	}
-	_, err := ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
+	result, err := ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
 		metav1.SetMetaDataLabel(&rb.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		rb.Subjects = r.WriteAllCustomerSubjects
 		// NOTE: cluster-admin is the built-in Kubernetes ClusterRole
@@ -340,6 +371,9 @@ func (r *OrgNamespaceReconciler) ensureCustomerAdminAccess(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("creating or updating RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
 	}
+	if result != controllerutil.OperationResultNone {
+		logf.FromContext(ctx).Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(rb))
+	}
 	return nil
 }
 
@@ -348,12 +382,14 @@ func (r *OrgNamespaceReconciler) ensureCustomerAdminAccess(ctx context.Context, 
 //   - releases (cluster-scoped),
 //   - app catalogs and app catalog entries in the default namespace.
 func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns *corev1.Namespace, members []rbacv1.Subject) error {
+	log := logf.FromContext(ctx)
 	org := pkgkey.OrganizationName(ns.Name)
+	var errs []error
 
 	cr := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.OrganizationReadClusterRoleName(ns.Name),
 	}}
-	_, err := ctrl.CreateOrUpdate(ctx, r.Client, cr, func() error {
+	result, err := ctrl.CreateOrUpdate(ctx, r.Client, cr, func() error {
 		metav1.SetMetaDataLabel(&cr.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		cr.Rules = []rbacv1.PolicyRule{{
 			APIGroups:     []string{"security.giantswarm.io"},
@@ -364,13 +400,15 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 		return controllerutil.SetControllerReference(ns, cr, r.Scheme)
 	})
 	if err != nil {
-		return fmt.Errorf("creating or updating ClusterRole %s: %w", cr.Name, err)
+		errs = append(errs, fmt.Errorf("creating or updating ClusterRole %s: %w", cr.Name, err))
+	} else if result != controllerutil.OperationResultNone {
+		log.Info("ClusterRole "+string(result), "object", client.ObjectKeyFromObject(cr))
 	}
 
 	organizationReadCRB := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.OrganizationReadOrganizationClusterRoleBindingName(org),
 	}}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, organizationReadCRB, func() error {
+	result, err = ctrl.CreateOrUpdate(ctx, r.Client, organizationReadCRB, func() error {
 		metav1.SetMetaDataLabel(&organizationReadCRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		organizationReadCRB.Subjects = members
 		organizationReadCRB.RoleRef = rbacv1.RoleRef{
@@ -381,16 +419,18 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 		return controllerutil.SetControllerReference(ns, organizationReadCRB, r.Scheme)
 	})
 	if err != nil {
-		return fmt.Errorf("creating or updating ClusterRoleBinding %s: %w", organizationReadCRB.Name, err)
+		errs = append(errs, fmt.Errorf("creating or updating ClusterRoleBinding %s: %w", organizationReadCRB.Name, err))
+	} else if result != controllerutil.OperationResultNone {
+		log.Info("ClusterRoleBinding "+string(result), "object", client.ObjectKeyFromObject(organizationReadCRB))
 	}
 
 	releasesCRB := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.OrganizationReadReleasesClusterRoleBindingName(org),
 	}}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, releasesCRB, func() error {
+	result, err = ctrl.CreateOrUpdate(ctx, r.Client, releasesCRB, func() error {
 		metav1.SetMetaDataLabel(&releasesCRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		releasesCRB.Subjects = members
-		// NOTE: ClusterRole is provisioned by default-namespace controller
+		// NOTE: ClusterRole is provisioned by DefaultRBACStaticReconciler
 		releasesCRB.RoleRef = rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
 			Kind:     "ClusterRole",
@@ -399,16 +439,18 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 		return controllerutil.SetControllerReference(ns, releasesCRB, r.Scheme)
 	})
 	if err != nil {
-		return fmt.Errorf("creating or updating ClusterRoleBinding %s: %w", releasesCRB.Name, err)
+		errs = append(errs, fmt.Errorf("creating or updating ClusterRoleBinding %s: %w", releasesCRB.Name, err))
+	} else if result != controllerutil.OperationResultNone {
+		log.Info("ClusterRoleBinding "+string(result), "object", client.ObjectKeyFromObject(releasesCRB))
 	}
 
 	catalogsRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.OrganizationReadDefaultCatalogsRoleBindingName(org), Namespace: pkgkey.DefaultNamespaceName,
 	}}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, catalogsRB, func() error {
+	result, err = ctrl.CreateOrUpdate(ctx, r.Client, catalogsRB, func() error {
 		metav1.SetMetaDataLabel(&catalogsRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		catalogsRB.Subjects = members
-		// NOTE: Role is provisioned by default-namespace controller
+		// NOTE: Role is provisioned by DefaultRBACStaticReconciler
 		catalogsRB.RoleRef = rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
 			Kind:     "Role",
@@ -417,10 +459,12 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 		return controllerutil.SetControllerReference(ns, catalogsRB, r.Scheme)
 	})
 	if err != nil {
-		return fmt.Errorf("creating or updating RoleBinding %s/%s: %w", catalogsRB.Namespace, catalogsRB.Name, err)
+		errs = append(errs, fmt.Errorf("creating or updating RoleBinding %s/%s: %w", catalogsRB.Namespace, catalogsRB.Name, err))
+	} else if result != controllerutil.OperationResultNone {
+		log.Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(catalogsRB))
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // deleteClusterNamespaceAccess deletes the RoleBindings that granted access to
@@ -429,35 +473,17 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 // TODO: Remove once every installation runs a release that has deleted them.
 func (r *OrgNamespaceReconciler) deleteClusterNamespaceAccess(ctx context.Context, ns *corev1.Namespace) error {
 	org := pkgkey.OrganizationName(ns.Name)
+	var errs []error
 	for _, name := range []string{
 		pkgkey.OrganizationReadClusterNamespaceRoleBindingName(org),
 		pkgkey.OrganizationWriteClusterNamespaceRoleBindingName(org),
 	} {
 		rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns.Name}}
 		if err := deleteIfExists(ctx, r.Client, rb); err != nil {
-			return fmt.Errorf("deleting RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
+			errs = append(errs, fmt.Errorf("deleting RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err))
 		}
 	}
-	return nil
-}
-
-// allOrgAutomationSubjects returns a Subject for the automation SA in every org namespace.
-func (r *OrgNamespaceReconciler) allOrgAutomationSubjects(ctx context.Context) ([]rbacv1.Subject, error) {
-	nsList := &corev1.NamespaceList{}
-	if err := r.List(ctx, nsList, client.HasLabels{k8smetadata.Organization}); err != nil {
-		return nil, fmt.Errorf("listing organization namespaces: %w", err)
-	}
-	var subjects []rbacv1.Subject
-	for _, ns := range nsList.Items {
-		if !ns.DeletionTimestamp.IsZero() {
-			continue
-		}
-		subjects = append(subjects, rbacv1.Subject{
-			Kind: "ServiceAccount", Name: pkgkey.AutomationServiceAccountName, Namespace: ns.Name,
-		})
-	}
-	sortSubjects(subjects)
-	return subjects, nil
+	return errors.Join(errs...)
 }
 
 func HasOrganizationOrCustomerLabel(ns *corev1.Namespace) bool {
@@ -476,23 +502,26 @@ func (r *OrgNamespaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return ok && HasOrganizationOrCustomerLabel(ns)
 	})
 
-	// Only RoleBindings inside org or customer namespaces are inputs to Reconcile.
-	rbPredicate := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		ns := &corev1.Namespace{}
-		if err := r.Get(context.Background(), types.NamespacedName{Name: obj.GetNamespace()}, ns); err != nil {
-			return false
-		}
-		return HasOrganizationOrCustomerLabel(ns)
-	})
-
-	// Enqueue the namespace owning a RoleBinding when it changes.
+	// Enqueue the namespace of a RoleBinding when it changes. Only RoleBindings
+	// inside org or customer namespaces are inputs to Reconcile, which relies on
+	// this check and doesn't look at the labels itself.
 	rbMapper := handler.MapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetNamespace()}}}
+		ns := &corev1.Namespace{}
+		if err := r.Get(ctx, types.NamespacedName{Name: obj.GetNamespace()}, ns); err != nil {
+			if !apierrors.IsNotFound(err) {
+				logf.FromContext(ctx).Error(err, "could not get the namespace of a changed RoleBinding", "object", client.ObjectKeyFromObject(obj))
+			}
+			return nil
+		}
+		if !HasOrganizationOrCustomerLabel(ns) {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(ns)}}
 	})
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&corev1.Namespace{}, builder.WithPredicates(nsPredicate)).
-		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(rbMapper), builder.WithPredicates(rbPredicate)).
+		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(rbMapper)).
 		Owns(&rbacv1.ClusterRole{}).
 		Owns(&rbacv1.ClusterRoleBinding{}).
 		Owns(&rbacv1.RoleBinding{}).

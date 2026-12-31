@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/giantswarm/rbac-operator/pkg/project"
@@ -78,5 +79,9 @@ func deleteIfExists(ctx context.Context, c client.Client, obj client.Object) err
 		}
 		return err
 	}
-	return client.IgnoreNotFound(c.Delete(ctx, obj))
+	if err := c.Delete(ctx, obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	logf.FromContext(ctx).Info("deleted object", "type", fmt.Sprintf("%T", obj), "object", client.ObjectKeyFromObject(obj))
+	return nil
 }

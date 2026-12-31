@@ -20,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -60,25 +61,17 @@ type DefaultRBACReconciler struct {
 // does not keep the others from being reconciled, and all failures are
 // returned together.
 func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	logf.FromContext(ctx).Info("reconciling default RBAC read-all and cluster-admin labels")
-	var errs []error
-
-	if err := r.ensureReadAll(ctx); err != nil {
-		errs = append(errs, err)
+	errs := []error{
+		r.ensureReadAll(ctx),
+		r.ensureClusterAdminLabels(ctx),
+		// Delete the ClusterRoleBinding of earlier releases that gave customer
+		// admin groups cluster-admin on the whole management cluster.
+		//
+		// TODO: remove once all installations run a release that deleted it.
+		deleteIfExists(ctx, r.Client, &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()},
+		}),
 	}
-	if err := r.ensureClusterAdminLabels(ctx); err != nil {
-		errs = append(errs, err)
-	}
-
-	// Delete the ClusterRoleBinding of earlier releases that gave customer
-	// admin groups cluster-admin on the whole management cluster.
-	//
-	// TODO: remove once all installations run a release that deleted it.
-	staleBinding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}}
-	if err := deleteIfExists(ctx, r.Client, staleBinding); err != nil {
-		errs = append(errs, fmt.Errorf("deleting ClusterRoleBinding %s: %w", staleBinding.Name, err))
-	}
-
 	if err := errors.Join(errs...); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -107,15 +100,17 @@ func (r *DefaultRBACReconciler) ensureReadAll(ctx context.Context) error {
 		Rules: readAllRules(lists),
 	}
 	readAll := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: desired.Name}}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, readAll, func() error {
+	result, err := ctrl.CreateOrUpdate(ctx, r.Client, readAll, func() error {
 		applyMetadata(&readAll.ObjectMeta, desired.ObjectMeta)
 		readAll.Rules = desired.Rules
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ClusterRole %s: %w", desired.Name, err)
+		return fmt.Errorf("creating or updating ClusterRole %s: %w", readAll.Name, err)
 	}
-
+	if result != controllerutil.OperationResultNone {
+		logf.FromContext(ctx).Info("ClusterRole "+string(result), "object", client.ObjectKeyFromObject(readAll))
+	}
 	return nil
 }
 
@@ -138,8 +133,9 @@ func (r *DefaultRBACReconciler) ensureClusterAdminLabels(ctx context.Context) er
 		return nil
 	}
 	if err := r.Update(ctx, clusterAdmin); err != nil {
-		return fmt.Errorf("labelling ClusterRole %s: %w", pkgkey.ClusterAdminClusterRoleName, err)
+		return fmt.Errorf("updating ClusterRole %s: %w", clusterAdmin.Name, err)
 	}
+	logf.FromContext(ctx).Info("ClusterRole updated", "object", client.ObjectKeyFromObject(clusterAdmin))
 	return nil
 }
 
