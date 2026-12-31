@@ -46,6 +46,7 @@ const readAllResyncPeriod = 5 * time.Minute
 // deletes it again.
 type DefaultRBACReconciler struct {
 	client.Client
+	// DiscoveryClient is created by SetupWithManager when it is nil.
 	DiscoveryClient discovery.DiscoveryInterface
 }
 
@@ -175,6 +176,14 @@ func readAllRules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
 }
 
 func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.DiscoveryClient == nil {
+		discoveryClient, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
+		if err != nil {
+			return fmt.Errorf("creating discovery client: %w", err)
+		}
+		r.DiscoveryClient = discoveryClient
+	}
+
 	// CRDs and APIServices are watched as metadata only, since their types
 	// aren't in the scheme. Updates are watched too, a new CRD is only in
 	// discovery once it is Established, and a new aggregated API once its

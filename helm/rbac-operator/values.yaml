@@ -1,5 +1,21 @@
 provider: ""
 
+leaderElection:
+  # -- Elect a leader, so only one operator pod reconciles at a time.
+  enabled: true
+
+metrics:
+  # -- Port of the metrics endpoint.
+  port: 8000
+
+health:
+  # -- Port of the liveness and readiness probes.
+  port: 8081
+
+logging:
+  # -- Log in development mode: console format, debug level and more stack traces.
+  development: false
+
 ciliumNetworkPolicy:
   enabled: false
 
@@ -34,7 +50,7 @@ securityContext:
   seccompProfile:
     type: RuntimeDefault
 
-serviceMonitor:
+podMonitor:
   enabled: true
   # -- (duration) Prometheus scrape interval.
   interval: "60s"
@@ -44,6 +60,9 @@ serviceMonitor:
 global:
   podSecurityStandards:
     enforced: true
+
+# -- Extra flags for the operator, e.g. ["--zap-log-level=debug"].
+extraArgs: []
 
 # -- CPU architecture of nodes to schedule on; empty means any.
 architecture: ""

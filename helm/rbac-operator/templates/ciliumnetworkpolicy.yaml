@@ -18,5 +18,5 @@ spec:
       - cluster
       toPorts:
       - ports:
-          - port: "8000"
+          - port: {{ .Values.metrics.port | quote }}
 {{- end }}

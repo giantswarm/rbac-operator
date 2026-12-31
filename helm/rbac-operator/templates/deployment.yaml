@@ -31,13 +31,6 @@ spec:
                     {{- include "labels.common" . | nindent 18 }}
                 topologyKey: kubernetes.io/hostname
               weight: 100
-      volumes:
-        - name: {{ include "name" . }}-configmap
-          configMap:
-            name: {{ include "resource.default.name" . }}
-            items:
-              - key: config.yml
-                path: config.yml
       serviceAccountName: {{ include "resource.default.name" . }}
       securityContext:
         runAsUser: {{ .Values.pod.user.id }}
@@ -59,22 +52,46 @@ spec:
             {{- end }}
           image: "{{ .Values.registry.domain }}/{{ .Values.image.name }}:{{ .Chart.AppVersion }}"
           args:
-            - daemon
-            - --config.dirs=/var/run/{{ include "name" . }}/configmap/
-            - --config.files=config
-          volumeMounts:
-            - name: {{ include "name" . }}-configmap
-              mountPath: /var/run/{{ include "name" . }}/configmap/
+            - {{ printf "--leader-elect=%t" .Values.leaderElection.enabled | quote }}
+            - {{ printf "--metrics-bind-address=:%v" .Values.metrics.port | quote }}
+            {{- /* Prometheus scrapes the metrics over plain HTTP. */}}
+            - --metrics-secure=false
+            - {{ printf "--health-probe-bind-address=:%v" .Values.health.port | quote }}
+            - {{ printf "--zap-devel=%t" .Values.logging.development | quote }}
+            - {{ printf "--provider=%s" .Values.provider | quote }}
+            {{- with .Values.oidc.customer }}
+            {{- range concat (.write_all_groups | default list) (list .write_all_group) | compact | uniq }}
+            - {{ printf "--write-all-customer-group=%s" . | quote }}
+            {{- end }}
+            {{- range .read_all_groups }}
+            - {{ printf "--read-all-customer-group=%s" . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.oidc.giantswarm }}
+            {{- range concat (.write_all_groups | default list) (list .write_all_group) | compact | uniq }}
+            - {{ printf "--write-all-giantswarm-group=%s" . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
           ports:
-            - name: http
-              containerPort: 8000
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+            - name: health
+              containerPort: {{ .Values.health.port }}
               protocol: TCP
           livenessProbe:
             httpGet:
               path: /healthz
-              port: 8000
+              port: health
             initialDelaySeconds: 30
             timeoutSeconds: 1
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
           resources:
             requests:
               cpu: 100m
