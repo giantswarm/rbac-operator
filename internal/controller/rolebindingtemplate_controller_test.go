@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/giantswarm/k8smetadata/pkg/annotation"
-	"github.com/giantswarm/k8smetadata/pkg/label"
+	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	security "github.com/giantswarm/organization-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -135,8 +135,8 @@ func TestGetRoleBindingFromTemplate(t *testing.T) {
 						Name:      "name",
 						Namespace: "another-namespace",
 						Labels: map[string]string{
-							"the-label":     "the-value",
-							label.ManagedBy: project.Name(),
+							"the-label":           "the-value",
+							k8smetadata.ManagedBy: project.Name(),
 						},
 						Annotations: map[string]string{
 							annotation.Notes: "There is already a note here",
@@ -189,8 +189,8 @@ func TestGetRoleBindingFromTemplate(t *testing.T) {
 						Name:      "name",
 						Namespace: "another-namespace-1",
 						Labels: map[string]string{
-							"the-label":     "the-value",
-							label.ManagedBy: project.Name(),
+							"the-label":           "the-value",
+							k8smetadata.ManagedBy: project.Name(),
 						},
 						Annotations: map[string]string{
 							annotation.Notes: "There is already a note here",
@@ -212,8 +212,8 @@ func TestGetRoleBindingFromTemplate(t *testing.T) {
 						Name:      "name",
 						Namespace: "another-namespace-2",
 						Labels: map[string]string{
-							"the-label":     "the-value",
-							label.ManagedBy: project.Name(),
+							"the-label":           "the-value",
+							k8smetadata.ManagedBy: project.Name(),
 						},
 						Annotations: map[string]string{
 							annotation.Notes: "There is already a note here",
@@ -408,7 +408,7 @@ func TestReconcile(t *testing.T) {
 						Name:      "something",
 						Namespace: "org-example",
 						Labels: map[string]string{
-							label.ManagedBy: project.Name(),
+							k8smetadata.ManagedBy: project.Name(),
 						},
 						Annotations: map[string]string{
 							annotation.Notes: "Generated based on RoleBindingTemplate something",
@@ -457,7 +457,7 @@ func TestReconcile(t *testing.T) {
 						Name:      "something",
 						Namespace: "org-giantswarm",
 						Labels: map[string]string{
-							label.ManagedBy: project.Name(),
+							k8smetadata.ManagedBy: project.Name(),
 						},
 						Annotations: map[string]string{
 							annotation.Notes: "Generated based on RoleBindingTemplate something",
@@ -481,7 +481,7 @@ func TestReconcile(t *testing.T) {
 						Name:      "something",
 						Namespace: "org-example",
 						Labels: map[string]string{
-							label.ManagedBy: project.Name(),
+							k8smetadata.ManagedBy: project.Name(),
 						},
 						Annotations: map[string]string{
 							annotation.Notes: "Generated based on RoleBindingTemplate something",
@@ -534,7 +534,7 @@ func TestReconcile(t *testing.T) {
 						Name:      "something",
 						Namespace: "org-example",
 						Labels: map[string]string{
-							label.ManagedBy: project.Name(),
+							k8smetadata.ManagedBy: project.Name(),
 						},
 						Annotations: map[string]string{
 							annotation.Notes: "Generated based on RoleBindingTemplate something",
@@ -562,7 +562,7 @@ func TestReconcile(t *testing.T) {
 						Name:      "something",
 						Namespace: "org-giantswarm",
 						Labels: map[string]string{
-							label.ManagedBy: project.Name(),
+							k8smetadata.ManagedBy: project.Name(),
 						},
 						Annotations: map[string]string{
 							annotation.Notes: "Generated based on RoleBindingTemplate something",
@@ -1166,7 +1166,7 @@ func TestReconcile_TerminatingNamespaces(t *testing.T) {
 			Name:              name,
 			DeletionTimestamp: &now,
 			Finalizers:        []string{"test/finalizer"},
-			Labels:            map[string]string{label.Organization: "example", label.Cluster: name},
+			Labels:            map[string]string{k8smetadata.Organization: "example", k8smetadata.Cluster: name},
 		}}
 	}
 	existing := &rbacv1.RoleBinding{
@@ -1208,7 +1208,7 @@ func TestScopeChangedPredicate(t *testing.T) {
 	now := metav1.Now()
 	namespace := func(change func(*corev1.Namespace)) *corev1.Namespace {
 		ns := getTestNamespace("example")
-		ns.Labels = map[string]string{label.Organization: "example"}
+		ns.Labels = map[string]string{k8smetadata.Organization: "example"}
 		change(ns)
 		return ns
 	}
@@ -1337,7 +1337,7 @@ func getTestRoleBinding() *rbacv1.RoleBinding {
 			Name:      "something",
 			Namespace: "org-example",
 			Labels: map[string]string{
-				label.ManagedBy: project.Name(),
+				k8smetadata.ManagedBy: project.Name(),
 			},
 			Annotations: map[string]string{
 				annotation.Notes: "Generated based on RoleBindingTemplate something",
@@ -1361,7 +1361,7 @@ func getTestRoleBindingInNS(namespace string) *rbacv1.RoleBinding {
 			Name:      "something",
 			Namespace: namespace,
 			Labels: map[string]string{
-				label.ManagedBy: project.Name(),
+				k8smetadata.ManagedBy: project.Name(),
 			},
 			Annotations: map[string]string{
 				annotation.Notes: "Generated based on RoleBindingTemplate something",

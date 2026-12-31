@@ -156,7 +156,7 @@ func (r *DefaultRBACStaticReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	objs := r.staticRBACObjects()
 
 	return ctrl.NewControllerManagedBy(mgr).
-		Named("default_rbac_static").
+		Named("default-rbac-static").
 		// Reconcile once at startup, so a fresh cluster without any of the
 		// objects still gets them. The watches below only see existing ones.
 		WatchesRawSource(source.Func(func(_ context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) error {

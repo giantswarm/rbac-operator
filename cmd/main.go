@@ -205,18 +205,18 @@ func main() {
 	if err := (&controller.CrossplaneReconciler{
 		Client:                              mgr.GetClient(),
 		Scheme:                              mgr.GetScheme(),
-		CustomerAdminGroups:                 writeAllCustomerGroups.subjects(),
+		CustomerAdminSubjects:               writeAllCustomerGroups.subjects(),
 		CrossplaneBindTriggeringClusterRole: crossplaneBindTriggeringClusterRole,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "crossplane")
 		os.Exit(1)
 	}
 	if err := (&controller.OrgNamespaceReconciler{
-		Client:                   mgr.GetClient(),
-		Scheme:                   mgr.GetScheme(),
-		WriteAllCustomerSubjects: writeAllCustomerGroups.subjects(),
+		Client:                mgr.GetClient(),
+		Scheme:                mgr.GetScheme(),
+		CustomerAdminSubjects: writeAllCustomerGroups.subjects(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "orgnamespace")
+		setupLog.Error(err, "Failed to create controller", "controller", "org-namespace")
 		os.Exit(1)
 	}
 	if err := (&controller.DefaultRBACStaticReconciler{
@@ -226,18 +226,18 @@ func main() {
 		GSAdminSubjects:        writeAllGiantswarmGroups.subjects(),
 		Provider:               provider,
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "defaultrbacstatic")
+		setupLog.Error(err, "Failed to create controller", "controller", "default-rbac-static")
 		os.Exit(1)
 	}
 	if err := (&controller.DefaultRBACReconciler{
 		Client: mgr.GetClient(),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "defaultrbac")
+		setupLog.Error(err, "Failed to create controller", "controller", "default-rbac")
 		os.Exit(1)
 	}
 	for _, r := range controller.LegacyFinalizerReconcilers(mgr.GetClient()) {
 		if err := r.SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "Failed to create controller", "controller", "legacyfinalizer")
+			setupLog.Error(err, "Failed to create controller", "controller", r.Name)
 			os.Exit(1)
 		}
 	}

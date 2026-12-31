@@ -197,7 +197,7 @@ func (r *DefaultRBACReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 
 	return ctrl.NewControllerManagedBy(mgr).
-		Named("default_rbac").
+		Named("default-rbac").
 		WatchesMetadata(crds, enqueue).
 		WatchesMetadata(apiServices, enqueue).
 		Watches(&rbacv1.ClusterRole{}, enqueue, builder.WithPredicates(objectKeyPredicate(clusterRoles))).

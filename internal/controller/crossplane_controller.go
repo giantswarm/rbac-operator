@@ -31,7 +31,7 @@ type CrossplaneReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
-	CustomerAdminGroups                 []rbacv1.Subject
+	CustomerAdminSubjects               []rbacv1.Subject
 	CrossplaneBindTriggeringClusterRole string
 }
 
@@ -106,7 +106,7 @@ func (r *CrossplaneReconciler) buildSubjects(ctx context.Context) ([]rbacv1.Subj
 		})
 	}
 
-	subjects = append(subjects, r.CustomerAdminGroups...)
+	subjects = append(subjects, r.CustomerAdminSubjects...)
 
 	sortSubjects(subjects)
 
@@ -138,6 +138,7 @@ func (r *CrossplaneReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 
 	return ctrl.NewControllerManagedBy(mgr).
+		Named("crossplane").
 		For(&rbacv1.ClusterRole{}, builder.WithPredicates(objectKeyPredicate(clusterRoles))).
 		Owns(&rbacv1.ClusterRoleBinding{}, builder.WithPredicates(objectKeyPredicate(clusterRoleBindings))).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(nsMapper), builder.WithPredicates(orgNamespace)).

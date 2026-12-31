@@ -39,8 +39,8 @@ type OrgNamespaceReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
-	// WriteAllCustomerSubjects are the RBAC subjects that receive write-all access in org namespaces.
-	WriteAllCustomerSubjects []rbacv1.Subject
+	// CustomerAdminSubjects are the RBAC subjects that receive write-all access in org namespaces.
+	CustomerAdminSubjects []rbacv1.Subject
 }
 
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
@@ -355,7 +355,7 @@ func (r *OrgNamespaceReconciler) ensureCustomerAdminAccess(ctx context.Context, 
 	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.WriteAllCustomerGroupRoleBindingName(), Namespace: ns.Name,
 	}}
-	if len(r.WriteAllCustomerSubjects) == 0 || pkgkey.IsProtectedNamespace(ns.Name) {
+	if len(r.CustomerAdminSubjects) == 0 || pkgkey.IsProtectedNamespace(ns.Name) {
 		if err := deleteIfExists(ctx, r.Client, rb); err != nil {
 			return fmt.Errorf("deleting RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err)
 		}
@@ -363,7 +363,7 @@ func (r *OrgNamespaceReconciler) ensureCustomerAdminAccess(ctx context.Context, 
 	}
 	result, err := ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
 		metav1.SetMetaDataLabel(&rb.ObjectMeta, k8smetadata.ManagedBy, project.Name())
-		rb.Subjects = r.WriteAllCustomerSubjects
+		rb.Subjects = r.CustomerAdminSubjects
 		// NOTE: cluster-admin is the built-in Kubernetes ClusterRole
 		rb.RoleRef = rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
@@ -524,6 +524,7 @@ func (r *OrgNamespaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 
 	return ctrl.NewControllerManagedBy(mgr).
+		Named("org-namespace").
 		For(&corev1.Namespace{}, builder.WithPredicates(nsPredicate)).
 		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(rbMapper)).
 		Owns(&rbacv1.ClusterRole{}).

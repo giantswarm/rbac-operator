@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/giantswarm/k8smetadata/pkg/label"
+	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -141,7 +141,7 @@ func Test_BuildSubjects(t *testing.T) {
 	orgNS := func(name string) *corev1.Namespace {
 		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 			Name:   name,
-			Labels: map[string]string{label.Organization: name},
+			Labels: map[string]string{k8smetadata.Organization: name},
 		}}
 	}
 	now := metav1.Now()
@@ -151,7 +151,7 @@ func Test_BuildSubjects(t *testing.T) {
 	r := &CrossplaneReconciler{
 		Client: clientfake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(orgNS("org-b"), orgNS("org-a"), terminatingNS).Build(),
-		CustomerAdminGroups: []rbacv1.Subject{
+		CustomerAdminSubjects: []rbacv1.Subject{
 			{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "z-admins"},
 			{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "a-admins"},
 		},

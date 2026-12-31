@@ -656,9 +656,9 @@ func newOrgNamespaceReconciler(t *testing.T, writeAllCustomerSubjects []rbacv1.S
 	t.Helper()
 	c := clientfake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objects...).Build()
 	return &controller.OrgNamespaceReconciler{
-		Client:                   c,
-		Scheme:                   scheme.Scheme,
-		WriteAllCustomerSubjects: writeAllCustomerSubjects,
+		Client:                c,
+		Scheme:                scheme.Scheme,
+		CustomerAdminSubjects: writeAllCustomerSubjects,
 	}, c
 }
 

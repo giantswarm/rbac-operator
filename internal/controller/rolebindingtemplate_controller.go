@@ -24,7 +24,7 @@ import (
 	"slices"
 
 	"github.com/giantswarm/k8smetadata/pkg/annotation"
-	"github.com/giantswarm/k8smetadata/pkg/label"
+	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
 	security "github.com/giantswarm/organization-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -327,7 +327,7 @@ func (r *RoleBindingTemplateReconciler) ensureRoleBinding(ctx context.Context, t
 // references.
 func isReplaceable(rb *rbacv1.RoleBinding, template *v1alpha1.RoleBindingTemplate) bool {
 	if metav1.GetControllerOf(rb) == nil {
-		return rb.Labels[label.ManagedBy] == project.Name()
+		return rb.Labels[k8smetadata.ManagedBy] == project.Name()
 	}
 	return metav1.IsControlledBy(rb, template)
 }
@@ -389,9 +389,9 @@ func (r *RoleBindingTemplateReconciler) getNamespacesFromScope(ctx context.Conte
 		return nil, nil, err
 	}
 	for _, ns := range namespaces.Items {
-		_, isClusterNamespace := ns.Labels[label.Cluster]
+		_, isClusterNamespace := ns.Labels[k8smetadata.Cluster]
 		inScope := organizationNamespaces[ns.Name] ||
-			isClusterNamespace && organizationNames[ns.Labels[label.Organization]]
+			isClusterNamespace && organizationNames[ns.Labels[k8smetadata.Organization]]
 		switch {
 		case !inScope:
 		case !ns.DeletionTimestamp.IsZero():
@@ -432,7 +432,7 @@ func getRoleBindingFromTemplate(template *v1alpha1.RoleBindingTemplate, namespac
 	if roleBinding.Labels == nil {
 		roleBinding.Labels = map[string]string{}
 	}
-	roleBinding.Labels[label.ManagedBy] = project.Name()
+	roleBinding.Labels[k8smetadata.ManagedBy] = project.Name()
 
 	if roleBinding.Annotations == nil {
 		roleBinding.Annotations = map[string]string{}
@@ -510,6 +510,7 @@ func (r *RoleBindingTemplateReconciler) SetupWithManager(mgr ctrl.Manager) error
 	enqueueAll := handler.EnqueueRequestsFromMapFunc(r.enqueueAllTemplates)
 	scopeChanged := builder.WithPredicates(scopeChangedPredicate())
 	return ctrl.NewControllerManagedBy(mgr).
+		Named("rolebindingtemplate").
 		For(&v1alpha1.RoleBindingTemplate{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Watches(&security.Organization{}, enqueueAll, scopeChanged).
