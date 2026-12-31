@@ -6,26 +6,17 @@ metadata:
   namespace: {{ include "resource.default.namespace" . }}
   labels:
     {{- include "labels.common" . | nindent 4 }}
+{{- /*
+The rules come from config/rbac/leader_election_role.yaml, the Role kubebuilder
+scaffolds for leader election. The chart reaches it through the
+files/leader_election_role.yaml symlink and sets the name and namespace itself.
+*/}}
+{{- $role := .Files.Get "files/leader_election_role.yaml" | fromYaml }}
+{{- if not $role.rules }}
+{{- fail "no rules found in files/leader_election_role.yaml: the symlink to config/rbac/leader_election_role.yaml was not followed" }}
+{{- end }}
 rules:
-  - apiGroups:
-      - coordination.k8s.io
-    resources:
-      - leases
-    verbs:
-      - get
-      - list
-      - watch
-      - create
-      - update
-      - patch
-      - delete
-  - apiGroups:
-      - ""
-    resources:
-      - events
-    verbs:
-      - create
-      - patch
+  {{- toYaml $role.rules | nindent 2 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
