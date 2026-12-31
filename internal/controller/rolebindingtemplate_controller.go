@@ -157,6 +157,8 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 					Namespace: ns,
 				},
 			}
+			// Delete without checking the cache first: a RoleBinding missed here is
+			// not retried, as its namespace is dropped from the status.
 			if err = r.Delete(ctx, rb); client.IgnoreNotFound(err) != nil {
 				log.Error(err, errDeleteRB, "namespace", ns, "rolebinding", rb.Name)
 				r.Recorder.Eventf(template, rb, corev1.EventTypeWarning, reasonRoleBindingDeleteFailed, actionDeleteRoleBinding,
@@ -176,7 +178,7 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 			log.Info("removing RoleBinding due to empty subjects after cleaning", "namespace", ns, "rolebinding", rolebinding.Name)
 			r.Recorder.Eventf(template, rolebinding, corev1.EventTypeNormal, reasonNamespaceSkipped, actionProvisionRoleBinding,
 				"namespace %s skipped: all subjects were filtered out", ns)
-			if err = r.Delete(ctx, rolebinding); client.IgnoreNotFound(err) != nil {
+			if err = deleteIfExists(ctx, r.Client, rolebinding); err != nil {
 				log.Error(err, errDeleteRB, "namespace", ns, "rolebinding", rolebinding.Name)
 				r.Recorder.Eventf(template, rolebinding, corev1.EventTypeWarning, reasonRoleBindingDeleteFailed, actionDeleteRoleBinding,
 					"failed to delete RoleBinding %s in namespace %s: %v", rolebinding.Name, ns, err)

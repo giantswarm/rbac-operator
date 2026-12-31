@@ -3,11 +3,6 @@ package key
 import (
 	"fmt"
 	"strings"
-
-	"github.com/giantswarm/k8smetadata/pkg/label"
-
-	"github.com/giantswarm/rbac-operator/pkg/annotation"
-	rbacLabel "github.com/giantswarm/rbac-operator/pkg/label"
 )
 
 const (
@@ -16,7 +11,6 @@ const (
 	DefaultReadAllPermissionsName              = "read-all"
 	DefaultWriteAllPermissionsName             = "write-all"
 	DefaultNamespaceName                       = "default"
-	NameLabel                                  = "kubernetes.io/metadata.name"
 	FluxCRDRoleBindingName                     = "flux-crd-controller"
 	FluxNamespaceName                          = "flux-system"
 	FluxReconcilerRoleBindingName              = "flux-namespace-reconciler"
@@ -24,13 +18,9 @@ const (
 	KubeSystemNamespaceName                    = "kube-system"
 	PatchChartsPermissionsName                 = "patch-charts"
 	PolicyExceptionsNamespaceName              = "policy-exceptions"
-	ReadClusterNamespaceAppsRoleBinding        = "read-in-cluster-ns"
-	ReadClusterNamespaceAppsRole               = "read-in-cluster-ns"
 	ReadDefaultCatalogsRole                    = "read-default-catalogs"
 	ReadReleasesRole                           = "read-releases"
 	UpstreamFluxCRDClusterRole                 = "crd-controller"
-	WriteClusterNamespaceAppsRoleBinding       = "write-in-cluster-ns"
-	WriteClusterNamespaceAppsRole              = "write-in-cluster-ns"
 	WriteOrganizationsPermissionsName          = "write-organizations"
 	WriteFluxResourcesPermissionsName          = "write-flux-resources"
 	WriteClientCertsPermissionsName            = "write-client-certificates"
@@ -39,7 +29,6 @@ const (
 	WritePolicyExceptionsPermissionsName       = "write-policy-exceptions"
 	KamajiDatastoreManagerPermissionsName      = "kamaji-datastore-manager"
 	ClusterAppChartLookupsPermissionsName      = "cluster-app-chart-lookups"
-	CrossplaneEditRoleBindingName              = "crossplane-edit-automation"
 )
 
 // Kyverno's background controller generates ExternalSecrets and SecretStores
@@ -80,29 +69,12 @@ var (
 	}
 )
 
-func IsDefaultNamespace(ns string) bool {
-	return ns == DefaultNamespaceName
-}
-
 func IsOrgNamespace(ns string) bool {
 	return strings.HasPrefix(ns, "org-")
 }
 
 func IsProtectedNamespace(ns string) bool {
 	return ns == "org-giantswarm"
-}
-
-func Organization(getter rbacLabel.LabelsGetter) string {
-	return getter.GetLabels()[label.Organization]
-}
-
-func GetLegacyOrganization(getter annotation.AnnotationsGetter) string {
-	annotations := getter.GetAnnotations()
-	if annotations == nil {
-		return ""
-	}
-
-	return annotations[annotation.LegacyOrganization]
 }
 
 func OrganizationName(ns string) string {
@@ -165,10 +137,6 @@ func WriteOrganizationsCustomerGroupClusterRoleBindingName() string {
 	return fmt.Sprintf("%s-customer-group", WriteOrganizationsPermissionsName)
 }
 
-func WriteFluxResourcesAutomationSARoleBindingName() string {
-	return fmt.Sprintf("%s-customer-sa", WriteFluxResourcesPermissionsName)
-}
-
 func WriteClientCertsAutomationSARoleBindingName() string {
 	return fmt.Sprintf("%s-customer-sa", WriteClientCertsPermissionsName)
 }
@@ -199,10 +167,6 @@ func WriteAWSClusterRoleIdentityCustomerGroupClusterRoleBindingName() string {
 
 func WritePolicyExceptionsAutomationSARoleBindingName() string {
 	return fmt.Sprintf("%s-customer-sa", WritePolicyExceptionsPermissionsName)
-}
-
-func CrossplaneEditAutomationSARoleBindingName() string {
-	return CrossplaneEditRoleBindingName
 }
 
 // CrossplaneBindClusterRoleBindingName returns the name of the ClusterRoleBinding that grants

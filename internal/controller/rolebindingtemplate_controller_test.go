@@ -995,6 +995,47 @@ func TestReconcileEvents(t *testing.T) {
 	}
 }
 
+// A RoleBinding that the cache does not show yet must still be deleted when its
+// namespace leaves the scope, as the status no longer lists the namespace afterwards.
+func TestReconcile_OutOfScopeRoleBindingMissingFromCache(t *testing.T) {
+	template := &v1alpha1.RoleBindingTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "something"},
+		Spec: v1alpha1.RoleBindingTemplateSpec{
+			Template: v1alpha1.RoleBindingTemplateResource{
+				RoleRef:  rbacv1.RoleRef{Name: "example", Kind: "ClusterRole"},
+				Subjects: []rbacv1.Subject{{Kind: "Group", Name: "test-group"}},
+			},
+		},
+		Status: v1alpha1.RoleBindingTemplateStatus{
+			ProvisionedNamespaces: []string{"org-stale"},
+			Conditions: []metav1.Condition{
+				{Type: v1alpha1.ReadyCondition, Status: metav1.ConditionTrue, Reason: v1alpha1.SucceededReason, LastTransitionTime: metav1.Now()},
+			},
+		},
+	}
+	r, _ := newTestReconciler(t, template, nil, []runtime.Object{getTestRoleBindingInNS("org-stale")}, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*rbacv1.RoleBinding); ok {
+				return apierrors.NewNotFound(rbacv1.Resource("rolebindings"), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+
+	ctx := context.Background()
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: template.Name}}); err != nil {
+		t.Fatalf("expected success, got error: %v", err)
+	}
+
+	roleBindings := &rbacv1.RoleBindingList{}
+	if err := r.List(ctx, roleBindings); err != nil {
+		t.Fatalf("failed to list role bindings: %v", err)
+	}
+	if len(roleBindings.Items) != 0 {
+		t.Fatalf("expected the out-of-scope RoleBinding to be deleted, got %v", roleBindings.Items)
+	}
+}
+
 // newTestReconciler builds a RoleBindingTemplateReconciler backed by fake clients.
 // organizations are turned into Organization objects and org-<name> namespaces.
 // interceptors allow injecting errors into specific client operations.

@@ -72,17 +72,10 @@ func (r *DefaultRBACReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (
 	// Delete the ClusterRoleBinding of earlier releases that gave customer
 	// admin groups cluster-admin on the whole management cluster.
 	//
-	// The Get reads from the cache, so it only calls the API server when the
-	// binding is still there.
-	//
 	// TODO: remove once all installations run a release that deleted it.
-	staleBinding := &rbacv1.ClusterRoleBinding{}
-	err := r.Get(ctx, client.ObjectKey{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}, staleBinding)
-	if err == nil {
-		err = r.Delete(ctx, staleBinding)
-	}
-	if client.IgnoreNotFound(err) != nil {
-		errs = append(errs, fmt.Errorf("deleting ClusterRoleBinding %s: %w", pkgkey.WriteAllCustomerGroupClusterRoleBindingName(), err))
+	staleBinding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pkgkey.WriteAllCustomerGroupClusterRoleBindingName()}}
+	if err := deleteIfExists(ctx, r.Client, staleBinding); err != nil {
+		errs = append(errs, fmt.Errorf("deleting ClusterRoleBinding %s: %w", staleBinding.Name, err))
 	}
 
 	if err := errors.Join(errs...); err != nil {

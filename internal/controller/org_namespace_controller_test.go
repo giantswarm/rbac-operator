@@ -482,29 +482,27 @@ func TestOrgNamespaceReconciler_MemberReadAccess(t *testing.T) {
 	checkManagedAndControlledBy(t, rb, "org-customer")
 }
 
-func TestOrgNamespaceReconciler_ClusterNamespaceAccess(t *testing.T) {
-	customerAdmins := rbacv1.Subject{Kind: "Group", Name: "customer-admins"}
+// The RoleBindings that granted access to cluster namespaces are deleted, and
+// their subjects no longer count as members.
+func TestOrgNamespaceReconciler_DeletesClusterNamespaceAccess(t *testing.T) {
 	devs := rbacv1.Subject{Kind: "Group", Name: "devs"}
-	readers := rbacv1.Subject{Kind: "Group", Name: "readers"}
-	admin := rbacv1.Subject{Kind: "User", Name: "admin"}
+	stale := rbacv1.Subject{Kind: "Group", Name: "stale"}
+	readName := pkgkey.OrganizationReadClusterNamespaceRoleBindingName("customer")
+	writeName := pkgkey.OrganizationWriteClusterNamespaceRoleBindingName("customer")
 
-	r, c := newOrgNamespaceReconciler(t, []rbacv1.Subject{customerAdmins},
+	r, c := newOrgNamespaceReconciler(t, nil,
 		orgNamespace("customer"),
 		inputRoleBinding("org-customer", "devs", roleRef("Role", "something"), devs),
-		inputRoleBinding("org-customer", "readers", roleRef("ClusterRole", pkgkey.DefaultReadAllPermissionsName), readers),
-		inputRoleBinding("org-customer", "admins", roleRef("ClusterRole", pkgkey.ClusterAdminClusterRoleName), admin),
+		inputRoleBinding("org-customer", readName, roleRef("ClusterRole", "read-in-cluster-ns"), stale),
+		inputRoleBinding("org-customer", writeName, roleRef("ClusterRole", "write-in-cluster-ns"), stale),
 	)
 
 	reconcileNamespace(t, r, "org-customer")
 
-	checkRoleBinding(t, c, pkgkey.OrganizationReadClusterNamespaceRoleBindingName("customer"), "org-customer",
-		roleRef("ClusterRole", pkgkey.ReadClusterNamespaceAppsRole), []rbacv1.Subject{readers})
-
-	// customer-admins is bound to cluster-admin by the customer-admin binding.
-	writers := []rbacv1.Subject{customerAdmins, admin}
-	sortSubjectsForTest(writers)
-	checkRoleBinding(t, c, pkgkey.OrganizationWriteClusterNamespaceRoleBindingName("customer"), "org-customer",
-		roleRef("ClusterRole", pkgkey.WriteClusterNamespaceAppsRole), writers)
+	checkNotFound(t, c, &rbacv1.RoleBinding{}, readName, "org-customer")
+	checkNotFound(t, c, &rbacv1.RoleBinding{}, writeName, "org-customer")
+	checkClusterRoleBinding(t, c, pkgkey.OrganizationReadOrganizationClusterRoleBindingName("customer"),
+		roleRef("ClusterRole", pkgkey.OrganizationReadClusterRoleName("org-customer")), []rbacv1.Subject{devs})
 }
 
 // Removing every RoleBinding from the org namespace revokes the derived access.
@@ -523,9 +521,6 @@ func TestOrgNamespaceReconciler_RevokesAccess(t *testing.T) {
 			t.Fatalf("deleting input RoleBinding: %v", err)
 		}
 	}
-	// The derived cluster-namespace RoleBindings live in the org namespace too,
-	// so it takes a second pass until the members derived from them are gone.
-	reconcileNamespace(t, r, "org-customer")
 	reconcileNamespace(t, r, "org-customer")
 
 	checkClusterRoleBinding(t, c, pkgkey.OrganizationReadOrganizationClusterRoleBindingName("customer"),
@@ -534,8 +529,6 @@ func TestOrgNamespaceReconciler_RevokesAccess(t *testing.T) {
 		roleRef("ClusterRole", pkgkey.ReadReleasesRole), nil)
 	checkRoleBinding(t, c, pkgkey.OrganizationReadDefaultCatalogsRoleBindingName("customer"), pkgkey.DefaultNamespaceName,
 		roleRef("Role", pkgkey.ReadDefaultCatalogsRole), nil)
-	checkRoleBinding(t, c, pkgkey.OrganizationWriteClusterNamespaceRoleBindingName("customer"), "org-customer",
-		roleRef("ClusterRole", pkgkey.WriteClusterNamespaceAppsRole), nil)
 }
 
 // A second reconcile without changes must not rewrite any binding.

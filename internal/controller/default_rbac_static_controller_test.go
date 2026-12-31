@@ -48,7 +48,7 @@ func TestDefaultRBACStaticReconciler_CreatesResources(t *testing.T) {
 		{
 			name:                         "all resources on CAPA",
 			provider:                     "capa",
-			expectedClusterRoles:         12, // including the built-in cluster-admin, without read-all
+			expectedClusterRoles:         10, // including the built-in cluster-admin, without read-all
 			expectedClusterRoleBindings:  10,
 			expectedRoles:                1,
 			expectedRoleBindings:         2,
@@ -57,7 +57,7 @@ func TestDefaultRBACStaticReconciler_CreatesResources(t *testing.T) {
 		{
 			name:                         "no AWS resources on other providers",
 			provider:                     "capz",
-			expectedClusterRoles:         11,
+			expectedClusterRoles:         9,
 			expectedClusterRoleBindings:  8,
 			expectedRoles:                1,
 			expectedRoleBindings:         2,
@@ -223,6 +223,23 @@ func TestDefaultRBACStaticReconciler_ContinuesAfterFailedWrite(t *testing.T) {
 	for _, rbt := range []string{pkgkey.FluxCRDRoleBindingName, pkgkey.FluxReconcilerRoleBindingName} {
 		if err := c.Get(ctx, client.ObjectKey{Name: rbt}, &v1alpha1.RoleBindingTemplate{}); err != nil {
 			t.Errorf("expected RoleBindingTemplate %s despite the failed write: %v", rbt, err)
+		}
+	}
+}
+
+func TestDefaultRBACStaticReconciler_DeletesObsoleteClusterRoles(t *testing.T) {
+	var objs []client.Object
+	for _, name := range obsoleteClusterRoles {
+		objs = append(objs, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	}
+	r, c := newDefaultRBACStaticReconciler(t, "capa", objs...)
+
+	reconcileDefaultRBACStatic(t, r)
+
+	for _, name := range obsoleteClusterRoles {
+		err := c.Get(context.Background(), client.ObjectKey{Name: name}, &rbacv1.ClusterRole{})
+		if !apierrors.IsNotFound(err) {
+			t.Errorf("expected ClusterRole %s to be deleted, got: %v", name, err)
 		}
 	}
 }
