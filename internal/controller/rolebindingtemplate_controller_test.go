@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -24,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -1136,6 +1138,109 @@ func TestReconcile_RoleRefChange_OwnerlessRoleBinding(t *testing.T) {
 	}
 	if !metav1.IsControlledBy(rb, template) {
 		t.Fatalf("expected the replacement to be controlled by the template, got %v", rb.OwnerReferences)
+	}
+}
+
+// otherOwnersRoleBinding returns a RoleBinding with the name that
+// getScopeTestTemplate asks for, controlled by another template.
+func otherOwnersRoleBinding(namespace, role string) *rbacv1.RoleBinding {
+	owner := &v1alpha1.RoleBindingTemplate{ObjectMeta: metav1.ObjectMeta{Name: "other-template", UID: "other-uid"}}
+	return &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "test-rb",
+			Namespace:       namespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(owner, v1alpha1.SchemeGroupVersion.WithKind("RoleBindingTemplate"))},
+		},
+		RoleRef: rbacv1.RoleRef{Name: role, Kind: "ClusterRole", APIGroup: rbacv1.GroupName},
+	}
+}
+
+// A RoleBinding of another owner is left alone, whether or not it has the same
+// roleRef, and the event and the status say so.
+func TestReconcile_RoleBindingOfOtherOwner(t *testing.T) {
+	for _, role := range []string{"example", "other"} {
+		t.Run(role, func(t *testing.T) {
+			existing := otherOwnersRoleBinding("org-a", role)
+			r, c := newTestReconciler(t, getScopeTestTemplate(), []string{"a", "b"}, []runtime.Object{existing}, interceptor.Funcs{Update: rejectRoleRefChanges})
+			before := &rbacv1.RoleBinding{}
+			if err := c.Get(t.Context(), client.ObjectKeyFromObject(existing), before); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-template"}})
+			var conflict *controllerutil.AlreadyOwnedError
+			if !errors.As(err, &conflict) || conflict.Owner.Name != "other-template" {
+				t.Fatalf("expected the error to name the other owner, got %v", err)
+			}
+
+			after := &rbacv1.RoleBinding{}
+			if err := c.Get(t.Context(), client.ObjectKeyFromObject(existing), after); err != nil {
+				t.Fatal(err)
+			}
+			if after.UID != before.UID || after.ResourceVersion != before.ResourceVersion {
+				t.Errorf("expected the RoleBinding to be left alone, got %v", after)
+			}
+
+			status := getTemplate(t, c, "test-template").Status
+			if want := []string{"org-b"}; !slices.Equal(status.ProvisionedNamespaces, want) {
+				t.Errorf("expected provisioned namespaces %v, got %v", want, status.ProvisionedNamespaces)
+			}
+			expected := []v1alpha1.RoleBindingTemplateNamespaceFailure{
+				{Namespace: "org-a", Reason: "RoleBinding belongs to another owner: RoleBindingTemplate other-template"},
+			}
+			if !slices.Equal(status.FailedNamespaces, expected) {
+				t.Errorf("expected failed namespaces %v, got %v", expected, status.FailedNamespaces)
+			}
+			condition := meta.FindStatusCondition(status.Conditions, v1alpha1.ReadyCondition)
+			if want := "RoleBinding belongs to another owner in namespaces: [org-a]"; condition == nil || condition.Status != metav1.ConditionFalse || condition.Message != want {
+				t.Errorf("expected a false Ready condition with message %q, got %v", want, condition)
+			}
+
+			select {
+			case event := <-r.Recorder.(*events.FakeRecorder).Events:
+				if !strings.Contains(event, reasonRoleBindingConflict) || !strings.Contains(event, "RoleBindingTemplate other-template") {
+					t.Errorf("unexpected event %q", event)
+				}
+			default:
+				t.Error("expected an event about the conflict")
+			}
+		})
+	}
+}
+
+// Without subjects, or outside the scope, the template would delete its
+// RoleBinding. One of another owner stays.
+func TestReconcile_KeepsRoleBindingOfOtherOwner(t *testing.T) {
+	template := getScopeTestTemplate()
+	template.Spec.Template.Subjects = nil
+	template.Status.ProvisionedNamespaces = []string{"org-example", "org-stale"}
+	r, c := newTestReconciler(t, template, []string{"example"}, []runtime.Object{
+		otherOwnersRoleBinding("org-example", "other"),
+		otherOwnersRoleBinding("org-stale", "other"),
+	}, interceptor.Funcs{})
+
+	reconcileTemplate(t, r, "test-template")
+
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "other", "org-stale/test-rb": "other"}; !maps.Equal(got, want) {
+		t.Fatalf("expected role bindings %v, got %v", want, got)
+	}
+}
+
+// RoleBindings of earlier releases have no owner, and their templates list the
+// namespaces only in the deprecated field.
+func TestReconcile_DeletesOwnerlessRoleBindingFromDeprecatedStatus(t *testing.T) {
+	template := getScopeTestTemplate()
+	template.Status.Namespaces = []string{"org-example", "org-stale"} //nolint:staticcheck
+	stale := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-rb", Namespace: "org-stale"},
+		RoleRef:    rbacv1.RoleRef{Name: "example", Kind: "ClusterRole", APIGroup: rbacv1.GroupName},
+	}
+	r, c := newTestReconciler(t, template, []string{"example"}, []runtime.Object{stale}, interceptor.Funcs{})
+
+	reconcileTemplate(t, r, "test-template")
+
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "example"}; !maps.Equal(got, want) {
+		t.Fatalf("expected role bindings %v, got %v", want, got)
 	}
 }
 

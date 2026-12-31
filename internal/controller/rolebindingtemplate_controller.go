@@ -62,11 +62,13 @@ const (
 	errCreateOrUpdateRB = "could not create or update RoleBinding"
 	errDeleteRB         = "could not delete RoleBinding"
 	errListRBs          = "could not list RoleBindings"
+	errRBConflict       = "RoleBinding belongs to another owner"
 
 	msgReconcileStarted   = "RoleBindingTemplate is being reconciled"
 	msgReconcileSucceeded = "RoleBindings provisioned successfully"
 
 	reasonNamespaceSkipped           = "NamespaceSkipped"
+	reasonRoleBindingConflict        = "RoleBindingConflict"
 	reasonRoleBindingDeleteFailed    = "RoleBindingDeleteFailed"
 	reasonRoleBindingListFailed      = "RoleBindingListFailed"
 	reasonRoleBindingProvisionFailed = "RoleBindingProvisionFailed"
@@ -154,6 +156,7 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	provisionedNamespaces := []string{}
 	failedNamespaces := map[string]string{}
+	var conflictNamespaces []string
 
 	// Reconcile RoleBindings for each namespace in scope
 	for _, ns := range namespaces {
@@ -164,7 +167,8 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 				"namespace %s skipped: all subjects were filtered out", ns)
 			current := &rbacv1.RoleBinding{}
 			err := r.Get(ctx, client.ObjectKeyFromObject(rolebinding), current)
-			if err == nil {
+			// Leave a RoleBinding that another object controls alone.
+			if err == nil && (metav1.GetControllerOf(current) == nil || metav1.IsControlledBy(current, template)) {
 				if err = r.Delete(ctx, current); err == nil {
 					log.Info("RoleBinding deleted", "object", client.ObjectKeyFromObject(current))
 				}
@@ -189,20 +193,36 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 			})
 			if err != nil {
 				errs = append(errs, fmt.Errorf("creating or updating RoleBinding %s/%s: %w", ns, rolebinding.Name, err))
+			} else if result != controllerutil.OperationResultNone {
+				log.Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(expectedRB))
+			}
+
+			var conflict *controllerutil.AlreadyOwnedError
+			if errors.As(err, &conflict) {
+				// The error is returned too: no event tells when the other owner's
+				// RoleBinding is gone, so the namespace has to be retried.
+				owner := conflict.Owner
+				log.Info("left RoleBinding of another owner alone",
+					"object", client.ObjectKeyFromObject(rolebinding), "ownerKind", owner.Kind, "ownerName", owner.Name)
+				r.Recorder.Eventf(template, rolebinding, corev1.EventTypeWarning, reasonRoleBindingConflict, actionProvisionRoleBinding,
+					"RoleBinding %s in namespace %s belongs to %s %s and was left alone", rolebinding.Name, ns, owner.Kind, owner.Name)
+				failedNamespaces[ns] = fmt.Sprintf("%s: %s %s", errRBConflict, owner.Kind, owner.Name)
+				conflictNamespaces = append(conflictNamespaces, ns)
+			} else if err != nil {
 				r.Recorder.Eventf(template, rolebinding, corev1.EventTypeWarning, reasonRoleBindingProvisionFailed, actionProvisionRoleBinding,
 					"failed to provision RoleBinding %s in namespace %s: %v", rolebinding.Name, ns, err)
 				failedNamespaces[ns] = errCreateOrUpdateRB
 			} else {
-				if result != controllerutil.OperationResultNone {
-					log.Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(expectedRB))
-				}
 				provisionedNamespaces = append(provisionedNamespaces, ns)
 			}
 		}
 	}
 
-	if len(failedNamespaces) > 0 {
+	if len(failedNamespaces) > len(conflictNamespaces) {
 		messages = append(messages, errNamespacesFailed)
+	}
+	if len(conflictNamespaces) > 0 {
+		messages = append(messages, fmt.Sprintf("%s in namespaces: %v", errRBConflict, conflictNamespaces))
 	}
 
 	// Remove outdated RoleBindings after creating the current ones, so that
@@ -301,7 +321,8 @@ func (r *RoleBindingTemplateReconciler) updateStatus(ctx context.Context, templa
 }
 
 // outdatedRoleBindings returns the RoleBindings that template no longer asks
-// for, because their namespace left the scope or their name changed.
+// for, because their namespace left the scope or their name changed. RoleBindings
+// of another owner are left out.
 func (r *RoleBindingTemplateReconciler) outdatedRoleBindings(ctx context.Context, template *v1alpha1.RoleBindingTemplate, namespaces []string) ([]*rbacv1.RoleBinding, error) {
 	name := getRoleBindingNameFromTemplate(template)
 
@@ -320,12 +341,12 @@ func (r *RoleBindingTemplateReconciler) outdatedRoleBindings(ctx context.Context
 
 	// RoleBindings created before the operator set owner references are only
 	// known from the status. So is a RoleBinding that the cache does not show
-	// yet.
+	// yet. One with an owner is either in the list already or not the template's.
 	for _, ns := range template.Status.ProvisionedNamespaces {
-		known := slices.ContainsFunc(outdated, func(rb *rbacv1.RoleBinding) bool {
-			return rb.Namespace == ns && rb.Name == name
+		owned := slices.ContainsFunc(roleBindings.Items, func(rb rbacv1.RoleBinding) bool {
+			return rb.Namespace == ns && rb.Name == name && metav1.GetControllerOf(&rb) != nil
 		})
-		if !known && !slices.Contains(namespaces, ns) {
+		if !owned && !slices.Contains(namespaces, ns) {
 			outdated = append(outdated, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}})
 		}
 	}
