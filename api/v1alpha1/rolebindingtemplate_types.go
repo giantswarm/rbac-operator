@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
@@ -40,7 +41,7 @@ type RoleBindingTemplate struct {
 
 	// metadata is a standard object metadata
 	// +optional
-	metav1.ObjectMeta `json:"metadata,omitempty,omitzero"`
+	metav1.ObjectMeta `json:"metadata,omitzero"`
 
 	// spec defines the desired state of RoleBindingTemplate
 	// +required
@@ -48,7 +49,7 @@ type RoleBindingTemplate struct {
 
 	// status defines the observed state of RoleBindingTemplate
 	// +optional
-	Status RoleBindingTemplateStatus `json:"status,omitempty,omitzero"`
+	Status RoleBindingTemplateStatus `json:"status,omitzero"`
 }
 
 // +kubebuilder:object:root=true
@@ -56,7 +57,7 @@ type RoleBindingTemplate struct {
 // RoleBindingTemplateList contains a list of RoleBindingTemplate
 type RoleBindingTemplateList struct {
 	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
+	metav1.ListMeta `json:"metadata,omitzero"`
 	Items           []RoleBindingTemplate `json:"items"`
 }
 
@@ -138,5 +139,8 @@ type RoleBindingTemplateStatus struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&RoleBindingTemplate{}, &RoleBindingTemplateList{})
+	SchemeBuilder.Register(func(s *runtime.Scheme) error {
+		s.AddKnownTypes(SchemeGroupVersion, &RoleBindingTemplate{}, &RoleBindingTemplateList{})
+		return nil
+	})
 }
