@@ -1041,13 +1041,22 @@ func listRoleBindings(t *testing.T, c client.Client) map[string]string {
 
 // rejectRoleRefChanges mimics the API server, which the fake client does not.
 func rejectRoleRefChanges(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-	if rb, ok := obj.(*rbacv1.RoleBinding); ok {
+	switch binding := obj.(type) {
+	case *rbacv1.RoleBinding:
 		current := &rbacv1.RoleBinding{}
-		if err := c.Get(ctx, client.ObjectKeyFromObject(rb), current); err != nil {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(binding), current); err != nil {
 			return err
 		}
-		if current.RoleRef != rb.RoleRef {
-			return apierrors.NewInvalid(rbacv1.SchemeGroupVersion.WithKind("RoleBinding").GroupKind(), rb.Name, nil)
+		if current.RoleRef != binding.RoleRef {
+			return apierrors.NewInvalid(rbacv1.SchemeGroupVersion.WithKind("RoleBinding").GroupKind(), binding.Name, nil)
+		}
+	case *rbacv1.ClusterRoleBinding:
+		current := &rbacv1.ClusterRoleBinding{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(binding), current); err != nil {
+			return err
+		}
+		if current.RoleRef != binding.RoleRef {
+			return apierrors.NewInvalid(rbacv1.SchemeGroupVersion.WithKind("ClusterRoleBinding").GroupKind(), binding.Name, nil)
 		}
 	}
 	return c.Update(ctx, obj, opts...)
@@ -1105,19 +1114,27 @@ func TestReconcile_RoleRefChange(t *testing.T) {
 	}
 }
 
-// A RoleBinding of someone else must not be deleted to change its roleRef.
-func TestReconcile_RoleRefChange_ForeignRoleBinding(t *testing.T) {
-	foreign := &rbacv1.RoleBinding{
+// A RoleBinding without an owner, created by hand or by an earlier release, is
+// replaced like one of the template.
+func TestReconcile_RoleRefChange_OwnerlessRoleBinding(t *testing.T) {
+	template := getScopeTestTemplate()
+	ownerless := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "test-rb", Namespace: "org-example"},
-		RoleRef:    rbacv1.RoleRef{Name: "foreign", Kind: "ClusterRole", APIGroup: rbacv1.GroupName},
+		RoleRef:    rbacv1.RoleRef{Name: "previous", Kind: "ClusterRole", APIGroup: rbacv1.GroupName},
 	}
-	r, c := newTestReconciler(t, getScopeTestTemplate(), []string{"example"}, []runtime.Object{foreign}, interceptor.Funcs{Update: rejectRoleRefChanges})
+	r, c := newTestReconciler(t, template, []string{"example"}, []runtime.Object{ownerless}, interceptor.Funcs{Update: rejectRoleRefChanges})
 
-	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-template"}}); err == nil {
-		t.Fatal("expected error, got success")
-	}
-	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "foreign"}; !maps.Equal(got, want) {
+	reconcileTemplate(t, r, "test-template")
+
+	if got, want := listRoleBindings(t, c), map[string]string{"org-example/test-rb": "example"}; !maps.Equal(got, want) {
 		t.Fatalf("expected role bindings %v, got %v", want, got)
+	}
+	rb := &rbacv1.RoleBinding{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ownerless), rb); err != nil {
+		t.Fatal(err)
+	}
+	if !metav1.IsControlledBy(rb, template) {
+		t.Fatalf("expected the replacement to be controlled by the template, got %v", rb.OwnerReferences)
 	}
 }
 

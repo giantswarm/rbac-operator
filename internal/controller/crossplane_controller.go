@@ -61,7 +61,7 @@ func (r *CrossplaneReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.CrossplaneBindClusterRoleBindingName(r.CrossplaneBindTriggeringClusterRole),
 	}}
-	result, err := ctrl.CreateOrUpdate(ctx, r.Client, crb, func() error {
+	result, err := createOrUpdateBinding(ctx, r.Client, crb, &crb.RoleRef, func() error {
 		metav1.SetMetaDataLabel(&crb.ObjectMeta, label.ManagedBy, project.Name())
 		metav1.SetMetaDataAnnotation(&crb.ObjectMeta, annotation.Notes, "Grants customer's cluster-admin permissions to use crossplane rbac-manager managed crossplane:edit ClusterRole")
 		crb.Subjects = subjects

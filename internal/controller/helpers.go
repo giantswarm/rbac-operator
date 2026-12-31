@@ -3,6 +3,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -10,7 +11,9 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -84,4 +87,43 @@ func deleteIfExists(ctx context.Context, c client.Client, obj client.Object) err
 	}
 	logf.FromContext(ctx).Info("deleted object", "type", fmt.Sprintf("%T", obj), "object", client.ObjectKeyFromObject(obj))
 	return nil
+}
+
+// errRoleRefChanged stops an update that the API server would reject.
+var errRoleRefChanged = errors.New("roleRef changed")
+
+// createOrUpdateBinding is ctrl.CreateOrUpdate for a RoleBinding or a
+// ClusterRoleBinding whose roleRef may have changed; roleRef points to the one in
+// obj. The API server rejects changes to a roleRef, so such a binding is deleted
+// and created again.
+func createOrUpdateBinding(ctx context.Context, c client.Client, obj client.Object, roleRef *rbacv1.RoleRef, mutate controllerutil.MutateFn) (controllerutil.OperationResult, error) {
+	result, err := ctrl.CreateOrUpdate(ctx, c, obj, func() error {
+		currentRoleRef := *roleRef
+		if err := mutate(); err != nil {
+			return err
+		}
+		// Only a new binding has no roleRef yet.
+		if currentRoleRef.Name != "" && *roleRef != currentRoleRef {
+			return errRoleRefChanged
+		}
+		return nil
+	})
+	if !errors.Is(err, errRoleRefChanged) {
+		return result, err
+	}
+
+	// The UID protects a replacement that the cache does not show yet.
+	uid := obj.GetUID()
+	if err := c.Delete(ctx, obj, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+		return controllerutil.OperationResultNone, fmt.Errorf("deleting it to change its roleRef: %w", err)
+	}
+	logf.FromContext(ctx).Info("deleted object to change its roleRef", "type", fmt.Sprintf("%T", obj), "object", client.ObjectKeyFromObject(obj))
+
+	// Create directly, as the cache may still hold the deleted binding. The API
+	// server rejects new objects that have a resourceVersion.
+	obj.SetResourceVersion("")
+	if err := c.Create(ctx, obj); err != nil {
+		return controllerutil.OperationResultNone, fmt.Errorf("creating it again with another roleRef: %w", err)
+	}
+	return controllerutil.OperationResultCreated, nil
 }

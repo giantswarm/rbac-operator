@@ -151,7 +151,7 @@ func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Cont
 		crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
 			Name: binding.name,
 		}}
-		result, err := ctrl.CreateOrUpdate(ctx, r.Client, crb, func() error {
+		result, err := createOrUpdateBinding(ctx, r.Client, crb, &crb.RoleRef, func() error {
 			metav1.SetMetaDataLabel(&crb.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 			crb.Subjects = []rbacv1.Subject{{
 				Kind:      rbacv1.ServiceAccountKind,
@@ -178,7 +178,7 @@ func (r *OrgNamespaceReconciler) ensureAutomationControlledRBAC(ctx context.Cont
 	kyvernoRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.WriteKyvernoGeneratedESOResourcesPermissionsName, Namespace: ns.Name,
 	}}
-	result, err = ctrl.CreateOrUpdate(ctx, r.Client, kyvernoRB, func() error {
+	result, err = createOrUpdateBinding(ctx, r.Client, kyvernoRB, &kyvernoRB.RoleRef, func() error {
 		metav1.SetMetaDataLabel(&kyvernoRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		kyvernoRB.Subjects = []rbacv1.Subject{{
 			Kind:      rbacv1.ServiceAccountKind,
@@ -245,7 +245,7 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 	patchChartsRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.PatchChartsPermissionsName, Namespace: pkgkey.GiantSwarmNamespaceName,
 	}}
-	result, err = ctrl.CreateOrUpdate(ctx, r.Client, patchChartsRB, func() error {
+	result, err = createOrUpdateBinding(ctx, r.Client, patchChartsRB, &patchChartsRB.RoleRef, func() error {
 		metav1.SetMetaDataLabel(&patchChartsRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		patchChartsRB.Subjects = automationSASubjects
 		patchChartsRB.RoleRef = rbacv1.RoleRef{
@@ -303,7 +303,7 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 		rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 			Name: pkgkey.WritePolicyExceptionsPermissionsName, Namespace: namespace,
 		}}
-		result, err = ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
+		result, err = createOrUpdateBinding(ctx, r.Client, rb, &rb.RoleRef, func() error {
 			metav1.SetMetaDataLabel(&rb.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 			rb.Subjects = automationSASubjects
 			rb.RoleRef = rbacv1.RoleRef{
@@ -358,7 +358,7 @@ func (r *OrgNamespaceReconciler) ensureCustomerAdminAccess(ctx context.Context, 
 		}
 		return nil
 	}
-	result, err := ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
+	result, err := createOrUpdateBinding(ctx, r.Client, rb, &rb.RoleRef, func() error {
 		metav1.SetMetaDataLabel(&rb.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		rb.Subjects = r.CustomerAdminSubjects
 		// NOTE: cluster-admin is the built-in Kubernetes ClusterRole
@@ -409,7 +409,7 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 	organizationReadCRB := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.OrganizationReadOrganizationClusterRoleBindingName(org),
 	}}
-	result, err = ctrl.CreateOrUpdate(ctx, r.Client, organizationReadCRB, func() error {
+	result, err = createOrUpdateBinding(ctx, r.Client, organizationReadCRB, &organizationReadCRB.RoleRef, func() error {
 		metav1.SetMetaDataLabel(&organizationReadCRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		organizationReadCRB.Subjects = members
 		organizationReadCRB.RoleRef = rbacv1.RoleRef{
@@ -428,7 +428,7 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 	releasesCRB := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.OrganizationReadReleasesClusterRoleBindingName(org),
 	}}
-	result, err = ctrl.CreateOrUpdate(ctx, r.Client, releasesCRB, func() error {
+	result, err = createOrUpdateBinding(ctx, r.Client, releasesCRB, &releasesCRB.RoleRef, func() error {
 		metav1.SetMetaDataLabel(&releasesCRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		releasesCRB.Subjects = members
 		// NOTE: ClusterRole is provisioned by DefaultRBACStaticReconciler
@@ -448,7 +448,7 @@ func (r *OrgNamespaceReconciler) ensureMemberReadAccess(ctx context.Context, ns 
 	catalogsRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{
 		Name: pkgkey.OrganizationReadDefaultCatalogsRoleBindingName(org), Namespace: pkgkey.DefaultNamespaceName,
 	}}
-	result, err = ctrl.CreateOrUpdate(ctx, r.Client, catalogsRB, func() error {
+	result, err = createOrUpdateBinding(ctx, r.Client, catalogsRB, &catalogsRB.RoleRef, func() error {
 		metav1.SetMetaDataLabel(&catalogsRB.ObjectMeta, k8smetadata.ManagedBy, project.Name())
 		catalogsRB.Subjects = members
 		// NOTE: Role is provisioned by DefaultRBACStaticReconciler

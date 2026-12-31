@@ -37,6 +37,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -173,7 +174,13 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 			}
 		} else {
 			// Create or update the RoleBinding
-			err := r.ensureRoleBinding(ctx, template, rolebinding)
+			expectedRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: rolebinding.Name, Namespace: ns}}
+			_, err := createOrUpdateBinding(ctx, r.Client, expectedRB, &expectedRB.RoleRef, func() error {
+				applyMetadata(&expectedRB.ObjectMeta, rolebinding.ObjectMeta)
+				expectedRB.Subjects = rolebinding.Subjects
+				expectedRB.RoleRef = rolebinding.RoleRef
+				return controllerutil.SetControllerReference(template, expectedRB, r.Scheme)
+			})
 			if err != nil {
 				log.Error(err, errCreateOrUpdateRB, "namespace", ns, "rolebinding", rolebinding.Name)
 				r.Recorder.Eventf(template, rolebinding, corev1.EventTypeWarning, reasonRoleBindingProvisionFailed, actionProvisionRoleBinding,
@@ -284,52 +291,6 @@ func (r *RoleBindingTemplateReconciler) updateStatus(ctx context.Context, templa
 		return nil
 	}
 	return r.Status().Update(ctx, template)
-}
-
-// ensureRoleBinding creates or updates desired. The API server rejects changes
-// to a RoleBinding's roleRef, so a RoleBinding with another roleRef is replaced.
-func (r *RoleBindingTemplateReconciler) ensureRoleBinding(ctx context.Context, template *v1alpha1.RoleBindingTemplate, desired *rbacv1.RoleBinding) error {
-	rb := &rbacv1.RoleBinding{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), rb)
-	if client.IgnoreNotFound(err) != nil {
-		return err
-	}
-	if err == nil && rb.RoleRef != desired.RoleRef && isReplaceable(rb, template) {
-		// The UID protects a replacement that the cache does not show yet.
-		if err := r.Delete(ctx, rb, client.Preconditions{UID: &rb.UID}); client.IgnoreNotFound(err) != nil {
-			return err
-		}
-		// Create directly, as the cache may still hold the deleted RoleBinding.
-		replacement := desired.DeepCopy()
-		if err := ctrl.SetControllerReference(template, replacement, r.Scheme); err != nil {
-			return err
-		}
-		return r.Create(ctx, replacement)
-	}
-
-	rb = &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      desired.Name,
-			Namespace: desired.Namespace,
-		},
-	}
-	_, err = ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
-		applyMetadata(&rb.ObjectMeta, desired.ObjectMeta)
-		rb.Subjects = desired.Subjects
-		rb.RoleRef = desired.RoleRef
-		return ctrl.SetControllerReference(template, rb, r.Scheme)
-	})
-	return err
-}
-
-// isReplaceable reports whether rb may be deleted to change its roleRef:
-// template controls it, or the operator created it before it set owner
-// references.
-func isReplaceable(rb *rbacv1.RoleBinding, template *v1alpha1.RoleBindingTemplate) bool {
-	if metav1.GetControllerOf(rb) == nil {
-		return rb.Labels[k8smetadata.ManagedBy] == project.Name()
-	}
-	return metav1.IsControlledBy(rb, template)
 }
 
 // outdatedRoleBindings returns the RoleBindings that template no longer asks

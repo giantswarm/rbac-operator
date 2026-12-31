@@ -88,7 +88,7 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 
 	for _, desired := range objs.clusterRoleBindings {
 		crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: desired.Name}}
-		result, err := ctrl.CreateOrUpdate(ctx, r.Client, crb, func() error {
+		result, err := createOrUpdateBinding(ctx, r.Client, crb, &crb.RoleRef, func() error {
 			applyMetadata(&crb.ObjectMeta, desired.ObjectMeta)
 			crb.Subjects = desired.Subjects
 			crb.RoleRef = desired.RoleRef
@@ -117,7 +117,7 @@ func (r *DefaultRBACStaticReconciler) Reconcile(ctx context.Context, _ ctrl.Requ
 
 	for _, desired := range objs.roleBindings {
 		rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
-		result, err := ctrl.CreateOrUpdate(ctx, r.Client, rb, func() error {
+		result, err := createOrUpdateBinding(ctx, r.Client, rb, &rb.RoleRef, func() error {
 			applyMetadata(&rb.ObjectMeta, desired.ObjectMeta)
 			rb.Subjects = desired.Subjects
 			rb.RoleRef = desired.RoleRef
