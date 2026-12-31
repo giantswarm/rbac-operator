@@ -212,6 +212,19 @@ func TestOrgNamespaceReconciler_WritePolicyExceptions_MissingNamespace(t *testin
 	checkRole(t, c, pkgkey.WritePolicyExceptionsPermissionsName, pkgkey.PolicyExceptionsNamespaceName, expectedWritePolicyExceptionsRules)
 }
 
+// A namespace that is being deleted accepts no new objects.
+func TestOrgNamespaceReconciler_WritePolicyExceptions_TerminatingNamespace(t *testing.T) {
+	r, c := newOrgNamespaceReconciler(t, nil,
+		orgNamespace("customer"),
+		terminating(genericNamespace(pkgkey.PolicyExceptionsNamespaceName), "test/finalizer"),
+	)
+
+	reconcileNamespace(t, r, "org-customer")
+
+	checkNotFound(t, c, &rbacv1.Role{}, pkgkey.WritePolicyExceptionsPermissionsName, pkgkey.PolicyExceptionsNamespaceName)
+	checkNotFound(t, c, &rbacv1.RoleBinding{}, pkgkey.WritePolicyExceptionsPermissionsName, pkgkey.PolicyExceptionsNamespaceName)
+}
+
 // The shared Roles and RoleBindings aren't watched, so org namespaces have to be
 // reconciled periodically.
 func TestOrgNamespaceReconciler_Requeues(t *testing.T) {

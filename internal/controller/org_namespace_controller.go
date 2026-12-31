@@ -279,6 +279,10 @@ func (r *OrgNamespaceReconciler) ensureAutomationSharedRBAC(ctx context.Context)
 			}
 			continue
 		}
+		if !ns.DeletionTimestamp.IsZero() {
+			// It accepts no new objects.
+			continue
+		}
 
 		// TODO: Role is not dependent on org namespace, could be managed elsewhere
 		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{
