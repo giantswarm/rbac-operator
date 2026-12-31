@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/giantswarm/k8smetadata/pkg/annotation"
 	k8smetadata "github.com/giantswarm/k8smetadata/pkg/label"
@@ -56,8 +57,6 @@ type RoleBindingTemplateReconciler struct {
 }
 
 const (
-	errGetRBT           = "could not get RoleBindingTemplate"
-	errUpdateStatus     = "unable to update status"
 	errNamespacesFailed = "failed to reconcile RoleBindings in one or more namespaces"
 	errGetNamespaces    = "unable to get namespaces from scope"
 	errCreateOrUpdateRB = "could not create or update RoleBinding"
@@ -69,6 +68,7 @@ const (
 
 	reasonNamespaceSkipped           = "NamespaceSkipped"
 	reasonRoleBindingDeleteFailed    = "RoleBindingDeleteFailed"
+	reasonRoleBindingListFailed      = "RoleBindingListFailed"
 	reasonRoleBindingProvisionFailed = "RoleBindingProvisionFailed"
 	reasonScopeLookupFailed          = "ScopeLookupFailed"
 
@@ -101,8 +101,7 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 			// In this way, we will stop the reconciliation
 			return ctrl.Result{}, nil
 		}
-		log.Error(err, errGetRBT)
-		return ctrl.Result{}, err
+		return ctrl.Result{}, fmt.Errorf("getting RoleBindingTemplate %s: %w", req.Name, err)
 	}
 
 	// Skip reconciliation for objects that are being deleted
@@ -128,8 +127,7 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 			template.Status.ProvisionedNamespaces = template.Status.Namespaces //nolint:staticcheck
 		}
 		if err := r.Status().Update(ctx, template); err != nil {
-			log.Error(err, errUpdateStatus)
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("updating status of RoleBindingTemplate %s: %w", template.Name, err)
 		}
 		observed = template.Status.DeepCopy()
 	}
@@ -137,7 +135,6 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Get namespaces from the specified scopes
 	namespaces, terminating, err := r.getNamespacesFromScope(ctx, template.Spec.Scopes)
 	if err != nil {
-		log.Error(err, errGetNamespaces)
 		r.Recorder.Eventf(template, nil, corev1.EventTypeWarning, reasonScopeLookupFailed, actionLookupScopes,
 			"could not list namespaces from scope: %v", err)
 		meta.SetStatusCondition(&template.Status.Conditions, metav1.Condition{
@@ -146,11 +143,14 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 			Reason:  v1alpha1.FailedReason,
 			Message: errGetNamespaces,
 		})
-		if updateErr := r.updateStatus(ctx, template, observed); updateErr != nil {
-			log.Error(updateErr, errUpdateStatus)
-		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, template, observed))
 	}
+
+	// Every namespace is tried, so one failing RoleBinding does not keep the
+	// others from being reconciled. All failures are returned together, and
+	// messages says what failed in the Ready condition.
+	var errs []error
+	var messages []string
 
 	provisionedNamespaces := []string{}
 	failedNamespaces := map[string]string{}
@@ -160,11 +160,17 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 		rolebinding := cleanSubjects(getRoleBindingFromTemplate(template, ns), ns)
 		if len(rolebinding.Subjects) == 0 {
 			// If there are no subjects after cleaning, delete the RoleBinding
-			log.Info("removing RoleBinding due to empty subjects after cleaning", "namespace", ns, "rolebinding", rolebinding.Name)
 			r.Recorder.Eventf(template, rolebinding, corev1.EventTypeNormal, reasonNamespaceSkipped, actionProvisionRoleBinding,
 				"namespace %s skipped: all subjects were filtered out", ns)
-			if err = deleteIfExists(ctx, r.Client, rolebinding); err != nil {
-				log.Error(err, errDeleteRB, "namespace", ns, "rolebinding", rolebinding.Name)
+			current := &rbacv1.RoleBinding{}
+			err := r.Get(ctx, client.ObjectKeyFromObject(rolebinding), current)
+			if err == nil {
+				if err = r.Delete(ctx, current); err == nil {
+					log.Info("RoleBinding deleted", "object", client.ObjectKeyFromObject(current))
+				}
+			}
+			if client.IgnoreNotFound(err) != nil {
+				errs = append(errs, fmt.Errorf("deleting RoleBinding %s/%s: %w", ns, rolebinding.Name, err))
 				r.Recorder.Eventf(template, rolebinding, corev1.EventTypeWarning, reasonRoleBindingDeleteFailed, actionDeleteRoleBinding,
 					"failed to delete RoleBinding %s in namespace %s: %v", rolebinding.Name, ns, err)
 				failedNamespaces[ns] = errDeleteRB
@@ -175,29 +181,45 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 		} else {
 			// Create or update the RoleBinding
 			expectedRB := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: rolebinding.Name, Namespace: ns}}
-			_, err := createOrUpdateBinding(ctx, r.Client, expectedRB, &expectedRB.RoleRef, func() error {
+			result, err := createOrUpdateBinding(ctx, r.Client, expectedRB, &expectedRB.RoleRef, func() error {
 				applyMetadata(&expectedRB.ObjectMeta, rolebinding.ObjectMeta)
 				expectedRB.Subjects = rolebinding.Subjects
 				expectedRB.RoleRef = rolebinding.RoleRef
 				return controllerutil.SetControllerReference(template, expectedRB, r.Scheme)
 			})
 			if err != nil {
-				log.Error(err, errCreateOrUpdateRB, "namespace", ns, "rolebinding", rolebinding.Name)
+				errs = append(errs, fmt.Errorf("creating or updating RoleBinding %s/%s: %w", ns, rolebinding.Name, err))
 				r.Recorder.Eventf(template, rolebinding, corev1.EventTypeWarning, reasonRoleBindingProvisionFailed, actionProvisionRoleBinding,
 					"failed to provision RoleBinding %s in namespace %s: %v", rolebinding.Name, ns, err)
 				failedNamespaces[ns] = errCreateOrUpdateRB
 			} else {
+				if result != controllerutil.OperationResultNone {
+					log.Info("RoleBinding "+string(result), "object", client.ObjectKeyFromObject(expectedRB))
+				}
 				provisionedNamespaces = append(provisionedNamespaces, ns)
 			}
 		}
+	}
+
+	if len(failedNamespaces) > 0 {
+		messages = append(messages, errNamespacesFailed)
 	}
 
 	// Remove outdated RoleBindings after creating the current ones, so that
 	// renaming a RoleBinding does not interrupt access.
 	outdated, err := r.outdatedRoleBindings(ctx, template, namespaces)
 	if err != nil {
-		log.Error(err, errListRBs)
-		return ctrl.Result{}, err
+		errs = append(errs, err)
+		messages = append(messages, errListRBs)
+		r.Recorder.Eventf(template, nil, corev1.EventTypeWarning, reasonRoleBindingListFailed, actionDeleteRoleBinding,
+			"could not list RoleBindings to find outdated ones: %v", err)
+		// Keep the namespaces that left the scope in the status. RoleBindings
+		// without an owner reference are only known from there.
+		for _, ns := range template.Status.ProvisionedNamespaces {
+			if !slices.Contains(namespaces, ns) {
+				provisionedNamespaces = append(provisionedNamespaces, ns)
+			}
+		}
 	}
 	var staleFailedNamespaces []string
 	for _, rb := range outdated {
@@ -212,8 +234,11 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 		// Delete without checking the cache first: a RoleBinding that is only known
 		// from the status is not retried if it is missed here.
-		if err := r.Delete(ctx, rb); client.IgnoreNotFound(err) != nil {
-			log.Error(err, errDeleteRB, "namespace", rb.Namespace, "rolebinding", rb.Name)
+		err := r.Delete(ctx, rb)
+		if err == nil {
+			log.Info("outdated RoleBinding deleted", "object", client.ObjectKeyFromObject(rb))
+		} else if !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("deleting RoleBinding %s/%s: %w", rb.Namespace, rb.Name, err))
 			r.Recorder.Eventf(template, rb, corev1.EventTypeWarning, reasonRoleBindingDeleteFailed, actionDeleteRoleBinding,
 				"failed to remove outdated RoleBinding %s from namespace %s: %v", rb.Name, rb.Namespace, err)
 			staleFailedNamespaces = append(staleFailedNamespaces, rb.Namespace)
@@ -221,8 +246,14 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 			provisionedNamespaces = append(provisionedNamespaces, rb.Namespace)
 		}
 	}
-	provisionedNamespaces = sortedUnique(provisionedNamespaces)
-	staleFailedNamespaces = sortedUnique(staleFailedNamespaces)
+	// Cache lists come back in random order, so unsorted namespaces would make
+	// the status differ on every reconcile.
+	slices.Sort(provisionedNamespaces)
+	provisionedNamespaces = slices.Compact(provisionedNamespaces)
+	if len(staleFailedNamespaces) > 0 {
+		slices.Sort(staleFailedNamespaces)
+		messages = append(messages, fmt.Sprintf("%s: %v", errDeleteRB, slices.Compact(staleFailedNamespaces)))
+	}
 
 	template.Status.ProvisionedNamespaces = provisionedNamespaces
 	// Keep deprecated Namespaces field in sync
@@ -237,50 +268,23 @@ func (r *RoleBindingTemplateReconciler) Reconcile(ctx context.Context, req ctrl.
 		})
 	}
 
-	// > 0 failed namespaces means reconciliation was not successful
-	if len(template.Status.FailedNamespaces) > 0 {
-		err := errors.New(errNamespacesFailed)
-		log.Error(err, "reconciliation incomplete", "failedNamespaces", template.Status.FailedNamespaces)
+	if err := errors.Join(errs...); err != nil {
 		meta.SetStatusCondition(&template.Status.Conditions, metav1.Condition{
 			Type:    v1alpha1.ReadyCondition,
 			Status:  metav1.ConditionFalse,
 			Reason:  v1alpha1.FailedReason,
-			Message: errNamespacesFailed,
+			Message: strings.Join(messages, "; "),
 		})
-		if updateErr := r.updateStatus(ctx, template, observed); updateErr != nil {
-			log.Error(updateErr, errUpdateStatus)
-		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, template, observed))
 	}
 
-	// Requeue if stale RB deletion failed so the next reconcile retries
-	if len(staleFailedNamespaces) > 0 {
-		err := fmt.Errorf("%s: %v", errDeleteRB, staleFailedNamespaces)
-		meta.SetStatusCondition(&template.Status.Conditions, metav1.Condition{
-			Type:    v1alpha1.ReadyCondition,
-			Status:  metav1.ConditionFalse,
-			Reason:  v1alpha1.FailedReason,
-			Message: err.Error(),
-		})
-		if updateErr := r.updateStatus(ctx, template, observed); updateErr != nil {
-			log.Error(updateErr, errUpdateStatus)
-		}
-		return ctrl.Result{}, err
-	}
-
-	log.Info(msgReconcileSucceeded, "name", req.Name, "provisionedNamespaces", provisionedNamespaces)
 	meta.SetStatusCondition(&template.Status.Conditions, metav1.Condition{
 		Type:    v1alpha1.ReadyCondition,
 		Status:  metav1.ConditionTrue,
 		Reason:  v1alpha1.SucceededReason,
 		Message: msgReconcileSucceeded,
 	})
-	if updateErr := r.updateStatus(ctx, template, observed); updateErr != nil {
-		log.Error(updateErr, errUpdateStatus)
-		return ctrl.Result{}, updateErr
-	}
-
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, r.updateStatus(ctx, template, observed)
 }
 
 // updateStatus writes the status of template unless it equals observed, the
@@ -290,7 +294,10 @@ func (r *RoleBindingTemplateReconciler) updateStatus(ctx context.Context, templa
 	if equality.Semantic.DeepEqual(&template.Status, observed) {
 		return nil
 	}
-	return r.Status().Update(ctx, template)
+	if err := r.Status().Update(ctx, template); err != nil {
+		return fmt.Errorf("updating status of RoleBindingTemplate %s: %w", template.Name, err)
+	}
+	return nil
 }
 
 // outdatedRoleBindings returns the RoleBindings that template no longer asks
@@ -300,7 +307,7 @@ func (r *RoleBindingTemplateReconciler) outdatedRoleBindings(ctx context.Context
 
 	roleBindings := &rbacv1.RoleBindingList{}
 	if err := r.List(ctx, roleBindings); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing RoleBindings: %w", err)
 	}
 
 	var outdated []*rbacv1.RoleBinding
@@ -332,12 +339,12 @@ func (r *RoleBindingTemplateReconciler) outdatedRoleBindings(ctx context.Context
 func (r *RoleBindingTemplateReconciler) getNamespacesFromScope(ctx context.Context, scopes v1alpha1.RoleBindingTemplateScopes) (active, terminating []string, err error) {
 	labelSelector, err := metav1.LabelSelectorAsSelector(&scopes.OrganizationSelector)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("parsing organization selector: %w", err)
 	}
 
 	organizations := &security.OrganizationList{}
 	if err := r.List(ctx, organizations, &client.ListOptions{LabelSelector: labelSelector}); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("listing Organizations: %w", err)
 	}
 	organizationNamespaces := map[string]bool{}
 	for _, o := range organizations.Items {
@@ -346,25 +353,20 @@ func (r *RoleBindingTemplateReconciler) getNamespacesFromScope(ctx context.Conte
 
 	namespaces := &corev1.NamespaceList{}
 	if err := r.List(ctx, namespaces); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("listing Namespaces: %w", err)
 	}
 	for _, ns := range namespaces.Items {
-		switch {
-		case !organizationNamespaces[ns.Name]:
-		case !ns.DeletionTimestamp.IsZero():
-			terminating = append(terminating, ns.Name)
-		default:
+		if !organizationNamespaces[ns.Name] {
+			continue
+		}
+		if ns.DeletionTimestamp.IsZero() {
 			active = append(active, ns.Name)
+		} else {
+			terminating = append(terminating, ns.Name)
 		}
 	}
-	return sortedUnique(active), terminating, nil
-}
-
-// sortedUnique sorts s and removes duplicates. Cache lists come back in random
-// order, so an unsorted list would make the status differ on every reconcile.
-func sortedUnique(s []string) []string {
-	slices.Sort(s)
-	return slices.Compact(s)
+	slices.Sort(active)
+	return active, terminating, nil
 }
 
 func getRoleBindingNameFromTemplate(template *v1alpha1.RoleBindingTemplate) string {
@@ -399,7 +401,7 @@ func getRoleBindingFromTemplate(template *v1alpha1.RoleBindingTemplate, namespac
 	}
 
 	if roleBinding.RoleRef.APIGroup == "" {
-		roleBinding.RoleRef.APIGroup = "rbac.authorization.k8s.io"
+		roleBinding.RoleRef.APIGroup = rbacv1.GroupName
 	}
 
 	subjects := []rbacv1.Subject{}

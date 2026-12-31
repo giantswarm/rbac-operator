@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -1292,6 +1293,67 @@ func TestReconcile_OutOfScopeRoleBindingMissingFromCache(t *testing.T) {
 	}
 	if len(roleBindings.Items) != 0 {
 		t.Fatalf("expected the out-of-scope RoleBinding to be deleted, got %v", roleBindings.Items)
+	}
+}
+
+// The returned error names the cause of every failed write, and the status is
+// recorded too.
+func TestReconcile_ReturnsCauses(t *testing.T) {
+	r, c := newTestReconciler(t, getScopeTestTemplate(), []string{"a", "b"}, nil, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			return fmt.Errorf("rejected in %s", obj.GetNamespace())
+		},
+	})
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-template"}})
+	if err == nil {
+		t.Fatal("expected the failed writes to be reported")
+	}
+	for _, namespace := range []string{"org-a", "org-b"} {
+		if !strings.Contains(err.Error(), "rejected in "+namespace) {
+			t.Errorf("expected the cause in %s to be reported, got %v", namespace, err)
+		}
+	}
+
+	status := getTemplate(t, c, "test-template").Status
+	expected := []v1alpha1.RoleBindingTemplateNamespaceFailure{
+		{Namespace: "org-a", Reason: errCreateOrUpdateRB},
+		{Namespace: "org-b", Reason: errCreateOrUpdateRB},
+	}
+	if !slices.Equal(status.FailedNamespaces, expected) {
+		t.Errorf("unexpected failed namespaces %v", status.FailedNamespaces)
+	}
+	if !meta.IsStatusConditionFalse(status.Conditions, v1alpha1.ReadyCondition) {
+		t.Errorf("expected the template not to be ready, got %v", status.Conditions)
+	}
+}
+
+// When the outdated RoleBindings can't be listed, the status is still written,
+// and namespaces that left the scope stay in it so that they are cleaned up later.
+func TestReconcile_ListRoleBindingsFails(t *testing.T) {
+	template := getScopeTestTemplate()
+	template.Status.ProvisionedNamespaces = []string{"org-example", "org-stale"}
+	r, c := newTestReconciler(t, template, []string{"example"}, nil, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*rbacv1.RoleBindingList); ok {
+				return fmt.Errorf("injected list error")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+
+	_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-template"}})
+	if err == nil || !strings.Contains(err.Error(), "injected list error") {
+		t.Fatalf("expected the list error to be reported, got %v", err)
+	}
+
+	status := getTemplate(t, c, "test-template").Status
+	if !slices.Equal(status.ProvisionedNamespaces, []string{"org-example", "org-stale"}) {
+		t.Errorf("unexpected provisioned namespaces %v", status.ProvisionedNamespaces)
+	}
+	condition := meta.FindStatusCondition(status.Conditions, v1alpha1.ReadyCondition)
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Message != errListRBs {
+		t.Errorf("unexpected Ready condition %v", condition)
 	}
 }
 
